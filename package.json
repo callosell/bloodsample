@@ -1,0 +1,21 @@
+{
+  "name": "bloodsample",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The SpeexDSP resampler and G.711 mu-law in Blood, compiled to WebAssembly",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./bloodsample.wasm": "./bloodsample.wasm"
+  },
+  "files": ["dist", "bloodsample.wasm", "blood", "package.blood", "LICENSE"],
+  "devDependencies": {
+    "@echogarden/speex-resampler-wasm": "0.3.0",
+    "@types/node": "^26.0.0",
+    "alawmulaw": "6.0.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^7.1.2",
+    "workerd": "1.20261217.1"
+  }
+}
