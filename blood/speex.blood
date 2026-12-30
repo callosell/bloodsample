@@ -164,27 +164,56 @@ priv fn four(x: [f32], h: [f32], j: u64) -> simd<f32, 4> {
     std.simd.f32x4.load_slice(x, j) * std.simd.f32x4.load_slice(h, j)
 }
 
-/// The number of taps is a multiple of eight.
-@inline(always)
+/// The number of taps is a multiple of eight. The taps are taken in slices of a fixed length,
+/// because the compiler then checks the bounds of a slice once and not for each load.
+@inline(always) @overflow(wrap)
 priv fn dot(x: [f32], h: [f32]) -> f32 requires x.len() == h.len() {
-    let a = std.simd.f32x4.splat(0.0)
-    let b = std.simd.f32x4.splat(0.0)
-    let c = std.simd.f32x4.splat(0.0)
-    let d = std.simd.f32x4.splat(0.0)
-    let n = h.len()
+    let zero = std.simd.f32x4.splat(0.0)
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let n = x.len()
     let j: u64 = 0
     while j + 16 <= n {
-        a = a + four(x, h, j)
-        b = b + four(x, h, j + 4)
-        c = c + four(x, h, j + 8)
-        d = d + four(x, h, j + 12)
+        let u = x[j..j + 16]
+        let v = h[j..j + 16]
+        a = a + four(u, v, 0)
+        b = b + four(u, v, 4)
+        c = c + four(u, v, 8)
+        d = d + four(u, v, 12)
         j += 16
     }
     if j + 8 <= n {
-        a = a + four(x, h, j)
-        b = b + four(x, h, j + 4)
+        a = a + four(x[j..j + 8], h[j..j + 8], 0)
+        b = b + four(x[j..j + 8], h[j..j + 8], 4)
     }
     std.simd.f32x4.reduce_add((a + b) + (c + d))
+}
+
+/// `w[3]` of the first row of `h`, `w[2]` of the second, and so on, in one pass over `x`.
+@inline(always) @overflow(wrap)
+priv fn blend(x: [f32], h: [f32], w: [f32; 4]) -> f32 requires h.len() == 4 * x.len() {
+    let zero = std.simd.f32x4.splat(0.0)
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let (e, f, g, i) = (zero, zero, zero, zero)
+    let n = x.len()
+    let first = h[0..n]
+    let second = h[n..2 * n]
+    let third = h[2 * n..3 * n]
+    let fourth = h[3 * n..4 * n]
+    let j: u64 = 0
+    while j + 8 <= n {
+        let u = x[j..j + 8]
+        a = a + four(u, first[j..j + 8], 0)
+        b = b + four(u, first[j..j + 8], 4)
+        c = c + four(u, second[j..j + 8], 0)
+        d = d + four(u, second[j..j + 8], 4)
+        e = e + four(u, third[j..j + 8], 0)
+        f = f + four(u, third[j..j + 8], 4)
+        g = g + four(u, fourth[j..j + 8], 0)
+        i = i + four(u, fourth[j..j + 8], 4)
+        j += 8
+    }
+    std.simd.f32x4.reduce_add((a + b) * std.simd.f32x4.splat(w[3]) + (c + d) * std.simd.f32x4.splat(w[2])
+        + (e + f) * std.simd.f32x4.splat(w[1]) + (g + i) * std.simd.f32x4.splat(w[0]))
 }
 
 /// The cast clips: in Blood a float too large for an integer gives the largest integer.
@@ -215,6 +244,7 @@ priv fn to_floats(x: [i16], mut out: [f32]) requires out.len() >= x.len() {
 }
 
 /// `floats` is room for the samples of `work` as floats.
+@overflow(wrap)
 pub fn convert(p: Plan, num: u32, den: u32, frac: u32, work: [i16], table: [f32], mut floats: [f32], mut out: [i16]) -> u64
     requires table.len() == p.rows(den) * p.taps && floats.len() >= work.len() && frac < den {
     to_floats(work, mut floats)
@@ -230,10 +260,8 @@ pub fn convert(p: Plan, num: u32, den: u32, frac: u32, work: [i16], table: [f32]
             to_sample(dot(x, table[phase * taps..(phase + 1) * taps]))
         } else {
             let row = phase * p.oversample / l
-            let w = cubic((phase * p.oversample % l).to_f32() / den.to_f32())
-            let h = table[row * taps..(row + 4) * taps]
-            to_sample(w[3] * dot(x, h[0..taps]) + w[2] * dot(x, h[taps..2 * taps])
-                + w[1] * dot(x, h[2 * taps..3 * taps]) + w[0] * dot(x, h[3 * taps..4 * taps]))
+            let w = cubic((phase * p.oversample - row * l).to_f32() / den.to_f32())
+            to_sample(blend(x, table[row * taps..(row + 4) * taps], w))
         }
         at += m / l
         phase += m % l

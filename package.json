@@ -23,7 +23,8 @@
     "build:wasm": "tools/build.sh",
     "build": "tsc",
     "test": "tools/test.sh",
-    "bench": "tools/bench.sh"
+    "bench": "tools/bench.sh",
+    "compare": "tsc && node tools/compare.ts"
   },
   "devDependencies": {
     "@echogarden/speex-resampler-wasm": "0.3.0",

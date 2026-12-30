@@ -53,26 +53,39 @@ pub fn ready(len: u64, taps: u64, frac: u64, l: u64, m: u64, room: u64) -> u64 {
     std.num.min((end - frac + m - 1) / m, room)
 }
 
+/// One output, `p` steps of `m / l` samples after `x` starts.
+@inline(always)
+priv fn output(x: [i16], h: [i16], taps: u64, l: u64, m: u64, p: u64) -> i16 {
+    let at = p * m / l
+    let row = p * m % l * taps
+    from_q14(dot(x[at..at + taps], h[row..row + taps])).to_i16()
+}
+
 /// `l` samples out for `m` samples in, inlined so that each rate gets its own fixed loop lengths.
 /// `start` is always 0, but hidden: with the table known too, LLVM writes the coefficients into
 /// the code as constants, which V8 builds again on every pass.
 @inline(always)
 priv fn convert(work: [i16], frac: u32, mut out: [i16], table: [i16], taps: u64, l: u64, m: u64) -> u32 {
-    let phase = frac.to_u64() % l
-    let n = ready(work.len(), taps, phase, l, m, out.len())
+    let first = frac.to_u64() % l
+    let n = ready(work.len(), taps, first, l, m, out.len())
     let start = 0u64.black_box()
     let h = table[start..start + taps * l]
-    let at: u64 = 0
-    for k: u64 in 0..n {
-        let row = phase * taps
-        out[k] = from_q14(dot(work[at..at + taps], h[row..row + taps])).to_i16()
-        at += m / l
-        phase += m % l
-        if phase >= l {
-            phase -= l
-            at += 1
-        }
+    let k: u64 = 0
+    // A frame can start and end inside a group of `l` outputs. The groups between have a loop of
+    // their own, where the compiler knows the row of each output.
+    let position = first
+    while k < n && position % l != 0 {
+        out[k] = from_q14(dot(work[position / l..position / l + taps], h[position % l * taps..(position % l + 1) * taps])).to_i16()
+        position += m
+        k += 1
     }
+    let at = position / l
+    while k + l <= n {
+        for p: u64 in 0..l { out[k + p] = output(work[at..], h, taps, l, m, p) }
+        at += m
+        k += l
+    }
+    for p: u64 in 0..n - k { out[k + p] = output(work[at..], h, taps, l, m, p) }
     n.to_u32()
 }
 

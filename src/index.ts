@@ -194,35 +194,25 @@ export function createBloodsample(module: WebAssembly.Module): Bloodsample {
         convert: (work, length, _frac, out, room) => run(work, length, out, room),
         read: readBytes,
       }
-      return stream(filter, (length) => new Uint8Array(length))
+      return stream(filter, bytesOf)
     },
 
     encodeMulaw(pcm) {
       checkSamples(pcm)
-      const codes = new Uint8Array(pcm.length)
-      for (let at = 0; at < pcm.length; at += CHUNK) {
-        const part = pcm.subarray(at, at + CHUNK)
+      return inChunks(pcm, bytesOf, (part, parts) => {
         samples.set(part, input >>> 1)
         wasm.b_mulaw_encode(input, part.length, output, ROOM)
-        codes.set(bytes.subarray(output, output + part.length), at)
-      }
-      return codes
+        parts.push(readBytes(part.length))
+      })
     },
 
     decodeMulaw(codes) {
-      const pcm = new Int16Array(codes.length)
-      for (let at = 0; at < codes.length; at += CHUNK) {
-        const part = codes.subarray(at, at + CHUNK)
+      return inChunks(codes, samplesOf, (part, parts) => {
         bytes.set(part, input)
         wasm.b_mulaw_decode(input, part.length, output, ROOM)
-        pcm.set(samples.subarray(output >>> 1, (output >>> 1) + part.length), at)
-      }
-      return pcm
+        parts.push(readSamples(part.length))
+      })
     },
-  }
-
-  function samplesOf(length: number): Int16Array {
-    return new Int16Array(length)
   }
 
   /** The state is `carry`, `carried` and `frac`, and all of it is in JavaScript. */
@@ -258,17 +248,7 @@ export function createBloodsample(module: WebAssembly.Module): Bloodsample {
     return {
       resample(pcm) {
         checkSamples(pcm)
-        const parts: Output[] = []
-        if (pcm.length <= CHUNK) push(pcm, parts)
-        else for (let at = 0; at < pcm.length; at += CHUNK) push(pcm.subarray(at, at + CHUNK), parts)
-        if (parts.length === 1) return parts[0]!
-        const whole = create(parts.reduce((sum, part) => sum + part.length, 0))
-        let at = 0
-        for (const part of parts) {
-          whole.set(part, at)
-          at += part.length
-        }
-        return whole
+        return inChunks(pcm, create, push)
       },
       reset() {
         carry.fill(0)
@@ -279,6 +259,28 @@ export function createBloodsample(module: WebAssembly.Module): Bloodsample {
       outputDelay: Math.floor(((taps / 2) * den + Math.floor(num / 2)) / num),
     }
   }
+}
+
+const samplesOf = (length: number) => new Int16Array(length)
+const bytesOf = (length: number) => new Uint8Array(length)
+
+/** Gives `push` at most `CHUNK` elements at a time, and joins the parts it makes. */
+function inChunks<Input extends Int16Array | Uint8Array, Output extends Int16Array | Uint8Array>(
+  input: Input,
+  create: (length: number) => Output,
+  push: (part: Input, parts: Output[]) => void,
+): Output {
+  const parts: Output[] = []
+  if (input.length <= CHUNK) push(input, parts)
+  else for (let at = 0; at < input.length; at += CHUNK) push(input.subarray(at, at + CHUNK) as Input, parts)
+  if (parts.length === 1) return parts[0]!
+  const whole = create(parts.reduce((sum, part) => sum + part.length, 0))
+  let at = 0
+  for (const part of parts) {
+    whole.set(part, at)
+    at += part.length
+  }
+  return whole
 }
 
 /** A Buffer of PCM bytes looks like an array of samples, and would come out as noise. */
