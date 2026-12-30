@@ -1,0 +1,24 @@
+namespace bloodsample.mulaw;
+
+/// G.711's own definition, bit by bit, to check the fast versions against.
+@overflow(wrap)
+priv fn by_definition(s: i32) -> u8 {
+    let magnitude = (if s < 0 { -s } else { s }) + 132
+    if magnitude > 32767 { magnitude = 32767 }
+    let segment: i32 = 7
+    while segment > 0 && magnitude < (128 << segment) { segment -= 1 }
+    let code = (segment << 4) | ((magnitude >> (segment + 3)) & 15)
+    (~(if s < 0 { code | 128 } else { code })).to_u8()
+}
+
+test "encoding matches G.711 for every sample" {
+    for s: i32 in -32768..32768 { assert encode_one(s) == by_definition(s) }
+}
+
+test "decoding a block matches decoding one byte at a time" {
+    let codes: [u8; 256] = [0u8; 256]
+    let pcm: [i16; 256] = [0i16; 256]
+    for i: u64 in 0..256 { codes[i] = i.to_u8() }
+    decode(codes, mut pcm)
+    for i: u64 in 0..256 { assert pcm[i] == decode_one(codes[i]) }
+}

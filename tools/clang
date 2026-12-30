@@ -1,0 +1,4 @@
+#!/bin/bash
+# The Clang of wasi-sdk 35 (23.1.6) can miscompile loops that it vectorizes itself. The loops that
+# matter here are written with SIMD by hand, so its vectorizer is turned off.
+exec "$WASI_SDK/bin/clang" -fno-vectorize "$@"

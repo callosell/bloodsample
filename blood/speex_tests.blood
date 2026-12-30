@@ -1,0 +1,43 @@
+namespace bloodsample.speex;
+
+/// The sums are floats, which cannot wrap. What can go wrong is their way back to 16 bits, so this
+/// drives every kind of filter past full scale at every quality, in the first phase and the last.
+priv fn clips(num: u32, den: u32, quality: u32) -> bool {
+    let .Some(p) = plan(num, den, quality) else { return false }
+    let table: Vec<f32> = Vec.filled(p.rows(den) * p.taps, 0.0)
+    design(p, den, quality, mut table)
+    let work: Vec<i16> = Vec.filled(p.taps, 0)
+    let floats: Vec<f32> = Vec.filled(p.taps, 0.0)
+    let out: [i16; 1] = [0i16; 1]
+    let frac: u32 = 0
+    loop {
+        // With an interpolated table the middle rows weigh the most, and have the same signs.
+        let phase = frac.to_u64()
+        let row = if p.direct { phase } else { phase * p.oversample / den.to_u64() + 1 }
+        for j: u64 in 0..p.taps { work[j] = if table[row * p.taps + j] < 0.0 { -32768 } else { 32767 } }
+        if convert(p, num, den, frac, work, table, mut floats, mut out) != 1 || out[0] != 32767 { return false }
+        for j: u64 in 0..p.taps { work[j] = if table[row * p.taps + j] < 0.0 { 32767 } else { -32768 } }
+        if convert(p, num, den, frac, work, table, mut floats, mut out) != 1 || out[0] != -32768 { return false }
+        if frac == den - 1 { return true }
+        frac = den - 1
+    }
+}
+
+test "the worst input clips at every quality" {
+    for q: u32 in 0..11 {
+        assert clips(3, 1, q)
+        assert clips(1, 3, q)
+        assert clips(441, 80, q)
+        assert clips(147, 160, q)
+        assert clips(160, 147, q)
+    }
+}
+
+test "rates without a filter are refused, and the largest rates do not overflow" {
+    assert plan(0, 1, 5) is .None
+    assert plan(1, 0, 5) is .None
+    assert plan(1, 1, 11) is .None
+    assert plan(std.u32.MAX, 1, 10) is .None
+    assert plan(1, std.u32.MAX, 10) is .Some(_)
+    assert plan(std.u32.MAX, std.u32.MAX - 1, 10) is .Some(_)
+}

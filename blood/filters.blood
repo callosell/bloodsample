@@ -1,0 +1,64 @@
+/// Filter tables, designed by the compiler. Tap `j` of phase `i / phases` is a Kaiser-windowed
+/// sinc at `x = j - taps / 2 + 1 - i / phases` input samples, which is Speex's own layout, in Q15.
+namespace bloodsample.filters;
+
+const PI: f64 = 3.141_592_653_589_793
+
+priv fn bessel_i0(x: f64) -> f64 {
+    let sum: f64 = 1.0
+    let term: f64 = 1.0
+    for k: u64 in 1..50 {
+        let r = x / (2.0 * k.to_f64())
+        term = term * r * r
+        sum = sum + term
+    }
+    sum
+}
+
+priv fn tap(x: f64, taps: f64, cutoff: f64, beta: f64) -> f64 {
+    let r = 2.0 * x / taps
+    if r * r >= 1.0 { return 0.0 }
+    let window = bessel_i0(beta * std.f64.sqrt(1.0 - r * r)) / bessel_i0(beta)
+    let y = PI * x * cutoff
+    if y * y < 0.000_000_000_001 { return cutoff * window }
+    cutoff * std.f64.sin(y) / y * window
+}
+
+/// Rounds each phase to Q15 and gives the rounding residue to its largest tap, so that every
+/// phase passes a constant signal unchanged.
+priv fn design(mut out: [i16], taps: u64, phases: u64, cutoff: f64, beta: f64) {
+    for i: u64 in 0..phases {
+        let sum: i64 = 0
+        let top: u64 = i * taps
+        for j: u64 in 0..taps {
+            let x = j.to_f64() - taps.to_f64() / 2.0 + 1.0 - i.to_f64() / phases.to_f64()
+            let q = std.f64.floor(tap(x, taps.to_f64(), cutoff, beta) * 32768.0 + 0.5).to_i64()
+            let at = i * taps + j
+            out[at] = q.to_i16()
+            sum += q
+            if out[at] > out[top] { top = at }
+        }
+        out[top] = (out[top].to_i64() + 32768 - sum).to_i16()
+    }
+}
+
+priv fn same_24_8() -> [i16; 240] { let t: [i16; 240] = [0i16; 240]; design(mut t, 240, 1, 0.922 / 3.0, 10.0); t }
+priv fn same_24_16() -> [i16; 240] { let t: [i16; 240] = [0i16; 240]; design(mut t, 120, 2, 0.922 * 2.0 / 3.0, 10.0); t }
+priv fn same_8_16() -> [i16; 160] { let t: [i16; 160] = [0i16; 160]; design(mut t, 80, 2, 0.94, 10.0); t }
+priv fn same_16_24() -> [i16; 240] { let t: [i16; 240] = [0i16; 240]; design(mut t, 80, 3, 0.94, 10.0); t }
+priv fn speech_24_8() -> [i16; 128] { let t: [i16; 128] = [0i16; 128]; design(mut t, 128, 1, 3750.0 / 12000.0, 7.5); t }
+priv fn speech_24_16() -> [i16; 160] { let t: [i16; 160] = [0i16; 160]; design(mut t, 80, 2, 7600.0 / 12000.0, 7.5); t }
+priv fn speech_8_16() -> [i16; 96] { let t: [i16; 96] = [0i16; 96]; design(mut t, 48, 2, 3750.0 / 4000.0, 7.5); t }
+priv fn speech_16_24() -> [i16; 120] { let t: [i16; 120] = [0i16; 120]; design(mut t, 40, 3, 7600.0 / 8000.0, 7.5); t }
+
+/// The same response as Speex at quality 5.
+pub const SAME_24_8: [i16; 240] = same_24_8()
+pub const SAME_24_16: [i16; 240] = same_24_16()
+pub const SAME_8_16: [i16; 160] = same_8_16()
+pub const SAME_16_24: [i16; 240] = same_16_24()
+
+/// Shorter filters, chosen on speech: what they alias is at least 56 dB under the voice.
+pub const SPEECH_24_8: [i16; 128] = speech_24_8()
+pub const SPEECH_24_16: [i16; 160] = speech_24_16()
+pub const SPEECH_8_16: [i16; 96] = speech_8_16()
+pub const SPEECH_16_24: [i16; 120] = speech_16_24()

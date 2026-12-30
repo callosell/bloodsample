@@ -1,0 +1,59 @@
+namespace bloodsample;
+
+/// Whether no input at all can overflow a filter. A 32-bit lane adds the products of one place in
+/// four, so it has room for taps that add up to 65535 there. The four halved lanes together have
+/// room for 131071, and 131000 leaves some for the rounding. Each phase must also add up to one,
+/// or a constant signal would change.
+priv fn fits(h: [i16], taps: u64) -> bool {
+    let at: u64 = 0
+    while at < h.len() {
+        let lanes: [i64; 4] = [0i64; 4]
+        let sum: i64 = 0
+        for j: u64 in 0..taps {
+            let v = h[at + j].to_i64()
+            lanes[j % 8 / 2] += if v < 0 { -v } else { v }
+            sum += v
+        }
+        if sum != 32768 || lanes[0] + lanes[1] + lanes[2] + lanes[3] > 131_000 { return false }
+        for k: u64 in 0..4 { if lanes[k] > 65535 { return false } }
+        at += taps
+    }
+    true
+}
+
+test "no input can overflow an integer filter" {
+    assert fits(bloodsample.filters.SAME_24_8, 240)
+    assert fits(bloodsample.filters.SAME_24_16, 120)
+    assert fits(bloodsample.filters.SAME_8_16, 80)
+    assert fits(bloodsample.filters.SAME_16_24, 80)
+    assert fits(bloodsample.filters.SPEECH_24_8, 128)
+    assert fits(bloodsample.filters.SPEECH_24_16, 80)
+    assert fits(bloodsample.filters.SPEECH_8_16, 48)
+    assert fits(bloodsample.filters.SPEECH_16_24, 40)
+}
+
+/// Feeds each phase the input that drives it furthest up and down: full scale, with the sign of
+/// each tap.
+priv fn clips(h: [i16], taps: u64, l: u64, m: u64) -> bool {
+    let work: [i16; 240] = [0i16; 240]
+    let out: [i16; 1] = [0i16; 1]
+    for p: u64 in 0..l {
+        let row = h[p * taps..(p + 1) * taps]
+        for j: u64 in 0..taps { work[j] = if row[j] < 0 { -32768 } else { 32767 } }
+        if convert(work[0..taps], p.to_u32(), mut out, h, taps, l, m) != 1 || out[0] != 32767 { return false }
+        for j: u64 in 0..taps { work[j] = if row[j] < 0 { 32767 } else { -32768 } }
+        if convert(work[0..taps], p.to_u32(), mut out, h, taps, l, m) != 1 || out[0] != -32768 { return false }
+    }
+    true
+}
+
+test "the worst input of each integer filter clips and does not wrap" {
+    assert clips(bloodsample.filters.SAME_24_8, 240, 1, 3)
+    assert clips(bloodsample.filters.SAME_24_16, 120, 2, 3)
+    assert clips(bloodsample.filters.SAME_8_16, 80, 2, 1)
+    assert clips(bloodsample.filters.SAME_16_24, 80, 3, 2)
+    assert clips(bloodsample.filters.SPEECH_24_8, 128, 1, 3)
+    assert clips(bloodsample.filters.SPEECH_24_16, 80, 2, 3)
+    assert clips(bloodsample.filters.SPEECH_8_16, 48, 2, 1)
+    assert clips(bloodsample.filters.SPEECH_16_24, 40, 3, 2)
+}
