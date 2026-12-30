@@ -196,7 +196,10 @@ priv fn Filter.oversampled_table(f: Filter, table: [f64], mut out: [f32]) {
 
 /// The first of the four oversampled rows for a phase of the output, and Speex's `cubic_coef`: the
 /// weights of the fourth row to the first. Speex: "MMSE-optimal on a sinc".
-@inline @overflow(wrap)
+///
+/// It has to stay a function of its own. Inside the loop of the float method, Bun 1.5 on x86 gives
+/// some rows the wrong weight. The tests on x86 show it.
+@inline(never) @overflow(wrap)
 pub fn Filter.blend_at(f: Filter, phase: u64) -> (u64, [f32; 4]) {
     let l = f.den.to_u64()
     let row = phase * f.oversample / l
