@@ -2,13 +2,16 @@
   "name": "bloodsample-workspace",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "build": "tsc -p packages/bloodsample",
     "build:wasm": "tools/build.sh",
     "test": "tools/test.sh",
     "compare": "tsc -p packages/bloodsample && node tools/compare.ts",
-    "bench": "tools/bench.sh"
+    "bench": "tools/bench.sh",
+    "test:x86": "tools/x86.sh"
   },
   "devDependencies": {
     "@alexanderolsen/libsamplerate-js": "2.1.2",
