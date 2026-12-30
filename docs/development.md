@@ -25,13 +25,10 @@ The first experiment was written for Blood 0.0.25. Its code needed no change for
 
 The tests on x86 found two mistakes in the code that Bun 1.5 makes there. One is in a minimum or maximum of floats: 26,900 came out as 8,192. The build refuses a module that has one. The other is in the blend of the float method, which is kept in a function of its own for that reason.
 
-## Publish to npm
+## Release
 
-```sh
-bun run test && bun run test:x86
-cd packages/typescript
-npm publish --dry-run   # what would go out
-npm publish
-```
+On GitHub: Actions, Release, Run workflow. Pick `patch`, `minor` or `major`.
 
-`npm publish` compiles the TypeScript first. It does not build the WASM: run `bun run build:wasm` after a change in `src/`. `LICENSE` and `THIRD-PARTY-NOTICES.md` are there twice, because npm takes only what is in the folder of the package.
+It runs the tests, bumps the version, publishes to npm and creates the GitHub release.
+
+After a change in `src/`, run `bun run build:wasm` and commit `bloodsample.wasm` first.

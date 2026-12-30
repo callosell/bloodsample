@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      dry-run:
+        description: Dry run
+        type: boolean
+        default: false
+
+concurrency: release
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BUMP: ${{ inputs.bump }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Test
+        run: tools/test-package.sh
+
+      - name: Bump version
+        run: |
+          (cd packages/typescript && npm version "$BUMP" --no-git-tag-version --no-workspaces-update)
+          VERSION=v$(node -p 'require("./packages/typescript/package.json").version')
+          bun install --lockfile-only
+          PREVIOUS=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          git log --no-merges --format='- %s (%h)' ${PREVIOUS:+$PREVIOUS..}HEAD > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "release: $VERSION"
+          git tag "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Dry run
+        if: inputs.dry-run
+        working-directory: packages/typescript
+        run: npm publish --dry-run
+
+      - name: Publish to npm
+        if: ${{ !inputs.dry-run }}
+        working-directory: packages/typescript
+        run: npm publish
+
+      - name: Create GitHub release
+        if: ${{ !inputs.dry-run }}
+        run: |
+          git push origin HEAD:main "$VERSION"
+          (cd packages/typescript && npm pack --pack-destination "$RUNNER_TEMP")
+          gh release create "$VERSION" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/bloodsample-*.tgz
