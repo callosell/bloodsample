@@ -11,7 +11,9 @@ import { loadRawSpeex } from '../tests/speex.ts'
 const { resample } = 'resample' in wave ? wave : Reflect.get(wave, 'default') as typeof wave
 
 /** The rates for which the libraries are compared. */
-export const LIBRARY_RATES = [[24000, 8000], [8000, 16000], [44100, 48000]] as const
+export const LIBRARY_RATES = [
+  [24000, 8000], [24000, 16000], [8000, 16000], [16000, 24000], [48000, 16000], [44100, 48000],
+] as const
 
 export type Stream = (frame: Int16Array) => Int16Array
 export interface Library { name: string; start(from: number, to: number): Stream }

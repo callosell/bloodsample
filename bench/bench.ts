@@ -117,10 +117,12 @@ export async function bench(engine: string, set: string, assets: Assets) {
     const t = times[i]!.sort((a, b) => a - b)
     const median = t[BATCHES >> 1]!
     if (group !== rows[i - 1]?.group) first = median
-    const spread = `[${t[BATCHES >> 2]!.toFixed(2)}..${t[(BATCHES * 3) >> 2]!.toFixed(2)}]`
+    // The codecs take less than a tenth of a microsecond for a frame.
+    const digits = median < 1 ? 3 : 2
+    const spread = `[${t[BATCHES >> 2]!.toFixed(digits)}..${t[(BATCHES * 3) >> 2]!.toFixed(digits)}]`
     const gain = first / median
     const against = gain >= 1 ? `${gain.toFixed(1)}x` : `${(1 / gain).toFixed(1)}x slower`
-    lines.push(`${group.padEnd(19)} ${name.padEnd(27)} ${median.toFixed(2).padStart(6)} ${spread.padEnd(16)} ${against}`)
+    lines.push(`${group.padEnd(19)} ${name.padEnd(27)} ${median.toFixed(digits).padStart(6)} ${spread.padEnd(16)} ${against}`)
   })
   return lines.join('\n')
 }

@@ -56,57 +56,63 @@ The first number is Speex or `alawmulaw`, and the second is this package.
 
 ## Other resamplers
 
-The same job for each: 16-bit samples in and out, in frames of 20 ms. The times are microseconds for a frame. "Loss" is the level at 3,400 Hz, the edge of the phone band. "Added" is the loudest thing that was not in the input, such as aliases. About -91 dB is the rounding to 16 bits. "Delay" is the longest that sound stays inside.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="charts/speed-dark.svg">
+  <img alt="How many times faster than real time each resampler is, for six conversions and for A-law and mu-law. The tables below have the times." src="charts/speed-light.svg" width="880">
+</picture>
 
-| 24 to 8 kHz | workerd | Node 26 | Loss | Added | Delay |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **bloodsample, quality 5** | **2.0** | **1.8** | 0.00 dB | -91 dB | 5.0 ms |
-| Speex, quality 5 | 7.1 | 5.2 | 0.00 dB | -93 dB | 5.0 ms |
-| rubato, MQ | 151.6 | 89.2 | 0.00 dB | -91 dB | 10.0 ms |
-| rubato, HQ | 218.0 | 132.9 | 0.00 dB | -91 dB | 15.0 ms |
-| Blood's audio package | 64.8 | 62.3 | 0.00 dB | -94 dB | 6.0 ms |
-| @audio/resample-polyphase | 20.8 | 20.4 | 0.01 dB | -55 dB | 2.0 ms |
-| wave-resampler, cubic | 77.9 | 74.2 | 0.93 dB | -10 dB | 0.0 ms |
-| libsamplerate, fastest | cannot run | 33.7 | 8.79 dB | -92 dB | 2.4 ms |
-| libsamplerate, medium | cannot run | 76.6 | 0.01 dB | -93 dB | 5.8 ms |
-| SoXR, MQ | cannot run | 5.2 | 0.00 dB | -89 dB | 73.4 ms |
-| SoXR, HQ | cannot run | 5.5 | 0.00 dB | -89 dB | 72.7 ms |
-| speex-resampler, quality 5 | cannot run | 30.7 | 0.00 dB | -93 dB | 5.0 ms |
+The same job for each: 16-bit samples in and out, in frames of 20 ms. The times are microseconds for a frame.
 
-| 8 to 16 kHz | workerd | Node 26 | Loss | Added | Delay |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **bloodsample, quality 5** | **1.4** | **1.4** | 0.00 dB | -92 dB | 5.0 ms |
-| Speex, quality 5 | 4.3 | 3.1 | 0.00 dB | -92 dB | 5.0 ms |
-| rubato, MQ | 108.0 | 66.5 | 0.00 dB | -89 dB | 10.2 ms |
-| rubato, HQ | 155.0 | 95.1 | 0.00 dB | -89 dB | 15.2 ms |
-| Blood's audio package | 27.6 | 25.4 | 0.00 dB | -81 dB | 4.0 ms |
-| @audio/resample-polyphase | 14.7 | 14.4 | 0.01 dB | -56 dB | 2.0 ms |
-| wave-resampler, cubic | 65.2 | 62.3 | 6.57 dB | -7 dB | 0.1 ms |
-| libsamplerate, fastest | cannot run | 25.9 | 8.79 dB | -90 dB | 2.5 ms |
-| libsamplerate, medium | cannot run | 54.3 | 0.01 dB | -91 dB | 5.9 ms |
-| SoXR, MQ | cannot run | 3.3 | 0.00 dB | -88 dB | 117.3 ms |
-| SoXR, HQ | cannot run | 3.4 | 0.00 dB | -88 dB | 115.0 ms |
-| speex-resampler, quality 5 | cannot run | 16.7 | 0.00 dB | -92 dB | 5.0 ms |
+| Node 26, kHz | 24 to 8 | 24 to 16 | 8 to 16 | 16 to 24 | 48 to 16 | 44.1 to 48 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **bloodsample, quality 5** | **1.8** | **1.9** | **1.4** | **2.0** | **3.4** | **6.0** |
+| Speex, quality 5 | 5.2 | 4.7 | 3.1 | 4.6 | 11.1 | 55.9 |
+| rubato, MQ | 89.4 | 95.1 | 67.1 | 96.9 | 181.5 | 206.0 |
+| rubato, HQ | 134.2 | 138.2 | 94.2 | 139.1 | 271.0 | 302.5 |
+| Blood's audio package | 62.3 | 61.1 | 25.3 | 38.1 | 124.7 | 77.3 |
+| @audio/resample-polyphase | 20.0 | 19.4 | 14.4 | 20.2 | 36.5 | 38.4 |
+| wave-resampler, cubic | 75.9 | 77.5 | 62.2 | 93.3 | 147.3 | 185.5 |
+| libsamplerate, fastest | 34.0 | 36.5 | 26.0 | 38.9 | 67.2 | 84.9 |
+| libsamplerate, medium | 77.9 | 79.1 | 54.4 | 81.3 | 154.4 | 173.3 |
+| SoXR, MQ | 5.2 | 8.1 | 3.3 | 7.8 | 10.1 | 17.4 |
+| SoXR, HQ | 5.5 | 8.5 | 3.5 | 8.8 | 10.5 | 22.3 |
+| speex-resampler, quality 5 | 30.7 | 26.2 | 16.8 | 25.4 | 61.7 | 77.3 |
 
-| 44.1 to 48 kHz | workerd | Node 26 |
-| --- | ---: | ---: |
-| **bloodsample, quality 5** | **6.4** | **5.8** |
-| Speex, quality 5 | 62.0 | 55.7 |
-| rubato, MQ | 323.0 | 207.9 |
-| rubato, HQ | 464.3 | 293.1 |
-| Blood's audio package | 83.2 | 76.2 |
-| @audio/resample-polyphase | 39.2 | 38.3 |
-| wave-resampler, cubic | 192.0 | 184.9 |
-| libsamplerate, fastest | cannot run | 83.6 |
-| libsamplerate, medium | cannot run | 171.6 |
-| SoXR, MQ | cannot run | 16.9 |
-| SoXR, HQ | cannot run | 21.7 |
-| speex-resampler, quality 5 | cannot run | 76.8 |
+| workerd, kHz | 24 to 8 | 24 to 16 | 8 to 16 | 16 to 24 | 48 to 16 | 44.1 to 48 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **bloodsample, quality 5** | **1.9** | **2.0** | **1.3** | **2.0** | **3.6** | **6.3** |
+| Speex, quality 5 | 7.1 | 6.4 | 4.3 | 6.5 | 14.8 | 61.4 |
+| rubato, MQ | 145.8 | 155.0 | 105.9 | 155.8 | 290.7 | 312.5 |
+| rubato, HQ | 213.7 | 221.2 | 152.0 | 223.2 | 424.8 | 445.5 |
+| Blood's audio package | 62.0 | 61.2 | 27.0 | 40.0 | 123.4 | 82.0 |
+| @audio/resample-polyphase | 20.0 | 19.0 | 14.3 | 20.0 | 35.7 | 38.4 |
+| wave-resampler, cubic | 76.3 | 81.0 | 63.9 | 94.0 | 155.0 | 187.7 |
 
-- Those that cannot run in `workerd` compile their WASM from bytes, which Workers do not allow. With a build step of your own some of them could.
+What they do to the sound: "Loss" is the level at 3,400 Hz, the edge of the phone band. "Added" is the loudest thing that was not in the input, such as aliases. About -91 dB is the rounding to 16 bits. "Delay" is the longest that sound stays inside.
+
+| Sound | Loss, 24 to 8 | Added | Delay | Loss, 8 to 16 | Added | Delay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **bloodsample, quality 5** | 0.00 dB | -91 dB | 5.0 ms | 0.00 dB | -92 dB | 5.0 ms |
+| Speex, quality 5 | 0.00 dB | -93 dB | 5.0 ms | 0.00 dB | -92 dB | 5.0 ms |
+| rubato, MQ | 0.00 dB | -91 dB | 10.0 ms | 0.00 dB | -89 dB | 10.2 ms |
+| rubato, HQ | 0.00 dB | -91 dB | 15.0 ms | 0.00 dB | -89 dB | 15.2 ms |
+| Blood's audio package | 0.00 dB | -94 dB | 6.0 ms | 0.00 dB | -81 dB | 4.0 ms |
+| @audio/resample-polyphase | 0.01 dB | -55 dB | 2.0 ms | 0.01 dB | -56 dB | 2.0 ms |
+| wave-resampler, cubic | 0.93 dB | -10 dB | 0.0 ms | 6.57 dB | -7 dB | 0.1 ms |
+| libsamplerate, fastest | 8.79 dB | -92 dB | 2.4 ms | 8.79 dB | -90 dB | 2.5 ms |
+| libsamplerate, medium | 0.01 dB | -93 dB | 5.8 ms | 0.01 dB | -91 dB | 5.9 ms |
+| SoXR, MQ | 0.00 dB | -89 dB | 73.4 ms | 0.00 dB | -88 dB | 117.3 ms |
+| SoXR, HQ | 0.00 dB | -89 dB | 72.7 ms | 0.00 dB | -88 dB | 115.0 ms |
+| speex-resampler, quality 5 | 0.00 dB | -93 dB | 5.0 ms | 0.00 dB | -92 dB | 5.0 ms |
+
+- SoXR, libsamplerate and speex-resampler are not in the second table. They compile their WASM from bytes, which Workers do not allow. With a build step of your own some of them could.
 - rubato and SoXR have sharper filters than Speex at quality 5. From 24 to 8 kHz, a tone at 3,800 Hz loses 3 dB in SoXR, 6 to 9 dB in rubato and 18 dB here. A phone line does not carry that part.
 - `wave-resampler` has no streams, so each frame starts from nothing. On a whole file it does better: a tone at 1,000 Hz then has -36 dB added to it from 24 to 8 kHz, and -14 dB in frames.
 - Libraries that work in floats get a plain loop on each side to convert the samples.
 - rubato is `@pipedog/resampler-wasm`. "Blood's audio package" is `MonoResampler` from `audio` 0.0.27.
 
-Run `SET=libraries bun run bench` for the times, and `node bench/quality.ts` for the rest.
+Run `SET=libraries bun run bench` for the times, and `node bench/quality.ts` for the rest. This draws the chart again:
+
+```sh
+{ SET=libraries tools/bench.sh node; SET=phone tools/bench.sh node; } | node bench/chart.ts
+```

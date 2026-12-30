@@ -20,9 +20,12 @@ turns the result into the A-law or mu-law codes that a phone line wants. A frame
 24 to 8 kHz takes about 2 microseconds in Cloudflare's `workerd`. Speex takes 7.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/speed-dark.svg">
-  <img alt="Microseconds for 20 ms of sound, 24 to 8 kHz in workerd: bloodsample 2.0, Speex 7.1, @audio/resample-polyphase 20.8, Blood's audio package 64.8, wave-resampler 77.9, rubato MQ 151.6, rubato HQ 218.0" src="docs/brand/speed-light.svg" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/speed-dark.svg">
+  <img alt="How many times faster than real time, in Node. 24 to 8 kHz: bloodsample 11,200, Speex 3,860, SoXR 3,830. 24 to 16: 10,800, 4,230, 2,460. 8 to 16: 14,400, 6,450, 6,010. 16 to 24: 10,200, 4,330, 2,570. 48 to 16: 5,880, 1,800, 1,990. 44.1 to 48: 3,340, 358, 1,150. Six more libraries are slower. For mu-law and A-law, bloodsample is 282,000 to 357,000 times faster than real time, and alawmulaw 49,500 to 81,600." src="docs/charts/speed-light.svg" width="880">
 </picture>
+
+SoXR, libsamplerate and speex-resampler do not run in Workers as they come. [Every time is here](docs/benchmarks.md#other-resamplers),
+with what each library does to the sound.
 
 - **Fast.** In `workerd`, three to four times as fast as Speex for phone rates, and ten times for
   44.1 to 48 kHz. Faster than every other resampler we tried, there and in Node.
@@ -35,7 +38,7 @@ turns the result into the A-law or mu-law codes that a phone line wants. A frame
   Workers, Node and Bun.
 - **Nothing to free.** A stream is a few numbers and samples in JavaScript. The garbage collector
   takes it when the call is over.
-- **A-law and mu-law included.** Sixteen samples at a time, with the same codes as `alawmulaw`.
+- **A-law and mu-law included.** The same codes as `alawmulaw`, four to eight times as fast.
 - **Tested against the original.** The tests run it next to Speex itself, in three engines, on ARM
   and on x86.
 
@@ -104,8 +107,8 @@ fn to_phone(pcm: [i16], mut codes: [u8]) -> u64 fails { bloodsample.Error } {
 
 ## The numbers
 
-Microseconds for 20 ms of sound at quality 5, on an Apple M1. The second number is Speex, in the
-same run.
+Microseconds for 20 ms of sound at quality 5, on an Apple M1. The second number is Speex in the same
+run, or `alawmulaw` for the codecs.
 
 | kHz | workerd | Node 26 | Bun 1.5 |
 | --- | ---: | ---: | ---: |
@@ -114,6 +117,10 @@ same run.
 | 8 to 16 | **1.31**, 4.25 | **1.34**, 3.08 | **1.31**, 3.02 |
 | 16 to 24 | **1.99**, 7.50 | **1.90**, 6.23 | **1.76**, 6.15 |
 | 24 to 8, then mu-law | **1.87**, 7.50 | **1.72**, 5.52 | **1.43**, 5.44 |
+| mu-law encode, 160 samples | **0.08**, 0.33 | **0.07**, 0.31 | **0.06**, 0.25 |
+| mu-law decode, 160 samples | **0.06**, 0.24 | **0.06**, 0.24 | **0.05**, 0.27 |
+| A-law encode, 160 samples | **0.08**, 0.35 | **0.07**, 0.40 | **0.05**, 0.31 |
+| A-law decode, 160 samples | **0.06**, 0.35 | **0.06**, 0.34 | **0.04**, 0.33 |
 
 Speed is not everything. SoXR and rubato have sharper filters, and keep more of the sound just
 below the limit of a phone line. [All benchmarks](docs/benchmarks.md) has every rate and quality,
