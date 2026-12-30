@@ -34,6 +34,21 @@ test('other ratios sound like Speex at every quality, on a voice and on loud noi
   }
 })
 
+test('the loudest noise is almost never more than one step from Speex', () => {
+  // Every sample at full scale with a random sign. No sound has as much power for the rounding of
+  // the taps to work on.
+  const x = noise(96000, 32767).map((s) => (s < 0 ? -32768 : 32767))
+  for (const [from, to] of [[24000, 8000], [24000, 16000], [8000, 16000], [16000, 24000], [48000, 8000], [44100, 8000], [48000, 44100]] as const) {
+    for (const quality of [3, 5, 8, 10]) {
+      const theirs = run(speex(1, from, to, quality), x, 960)
+      const ours = run(blood.resamplerInit(1, from, to, quality), x, 960)
+      const { largest } = compare(ours, theirs)
+      const far = theirs.filter((s, i) => Math.abs(s - ours[i]!) > 1).length
+      assert.ok(largest <= 2 && far <= theirs.length / 10000, `${from} to ${to} at ${quality}: ${far} of ${theirs.length}, ${largest} steps`)
+    }
+  }
+})
+
 test('frames of any size give what one long frame gives', () => {
   const x = noise(20011, 20000)
   for (const [from, to] of [[24000, 8000], [24000, 16000], [8000, 16000], [16000, 24000], [44100, 48000], [44100, 8000]] as const) {

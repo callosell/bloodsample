@@ -24,12 +24,14 @@ priv fn integer_clips(num: u32, den: u32, quality: u32) -> bool {
 }
 
 test "the worst input clips and never wraps, in each phase of the phone filters" {
-    for quality in 0..9u32 {
+    for quality in 0..11u32 {
         assert integer_clips(3, 1, quality)
         assert integer_clips(3, 2, quality)
         assert integer_clips(1, 2, quality)
         assert integer_clips(2, 3, quality)
     }
+    // The sums of 48 to 44.1 kHz at quality 8 are the fullest of the common rates.
+    assert integer_clips(160, 147, 8)
 }
 
 test "a filter that could overflow a sum gets no table" {
@@ -37,7 +39,10 @@ test "a filter that could overflow a sum gets no table" {
     let floats: Vec<f32> = Vec.filled(f.rows() * f.taps, 0.0)
     let table: Vec<i16> = Vec.filled(f.integers(), 0)
     assert f.quantize(floats, mut table)
-    // Every thirty-second tap goes into the same sum.
-    for i in 0..5u64 { floats[i * 32] = 0.06 }
+    // Every eighth tap goes into the same sum. It has room for two of these, and not for three.
+    floats[0] = 0.03
+    floats[8] = 0.03
+    assert f.quantize(floats, mut table)
+    floats[16] = 0.03
     assert !f.quantize(floats, mut table)
 }
