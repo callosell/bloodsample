@@ -7,7 +7,11 @@ interface Exports {
   b_taps(num: number, den: number, quality: number): number
   b_floats_length(num: number, den: number, quality: number): number
   b_integers_length(num: number, den: number, quality: number): number
-  b_design(num: number, den: number, quality: number, floats: number, length: number): number
+  b_spare_length(num: number, den: number, quality: number): number
+  b_design(
+    num: number, den: number, quality: number,
+    floats: number, floatsLength: number, spare: number, spareLength: number,
+  ): number
   b_quantize(
     num: number, den: number, quality: number,
     floats: number, floatsLength: number, integers: number, integersLength: number,
@@ -42,6 +46,27 @@ const SAMPLES = 16
 const CODES = SAMPLES + ROOM * 4
 const TABLE = CODES + ROOM
 
+type Samples = Int16Array | Float32Array | Uint8Array
+
+/** A place in WASM memory where results come out. */
+export class Region<T extends Samples> {
+  readonly #heap: T
+  readonly #from: number
+  #view: T
+
+  constructor(heap: T, from: number) {
+    this.#heap = heap
+    this.#from = from
+    this.#view = heap.subarray(from, from) as T
+  }
+
+  /** The first `n` results. The frames of a stream have one size, and a new view costs more than the copy. */
+  first(n: number): T {
+    if (this.#view.length !== n) this.#view = this.#heap.subarray(this.#from, this.#from + n) as T
+    return this.#view
+  }
+}
+
 /**
  * The module and one block of its memory, which all streams use in turn. No stream leaves anything
  * in it, so nothing has to be freed. The block grows to the longest filter in use.
@@ -52,6 +77,10 @@ export class Wasm {
   u32!: Uint32Array
   f32!: Float32Array
   u8!: Uint8Array
+  /** The results as integers, as floats, and as codes of an encoder. */
+  integers!: Region<Int16Array>
+  floats!: Region<Float32Array>
+  coded!: Region<Uint8Array>
   #block = 0
   #size = 0
   #loaded: Int16Array | Float32Array | undefined
@@ -77,6 +106,9 @@ export class Wasm {
     this.u8 = new Uint8Array(buffer)
     if (this.#block === 0) throw new RangeError(`bloodsample: no memory for ${size} bytes`)
     this.#size = size
+    this.integers = new Region(this.i16, this.samples >>> 1)
+    this.floats = new Region(this.f32, this.samples >>> 2)
+    this.coded = new Region(this.u8, this.codes)
   }
 
   /** Where the position of a channel goes: start, frac, magic, and then how much is done. */

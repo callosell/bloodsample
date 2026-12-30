@@ -16,7 +16,8 @@ test "every filter passes a constant almost unchanged" {
         for (num, den) in [(3u32, 1u32), (3, 2), (1, 2), (2, 3), (441, 80), (147, 160)] {
             let .Some(f) = Filter.choose(num, den, quality) else { assert false; return }
             let table: Vec<f32> = Vec.filled(f.rows() * f.taps, 0.0)
-            f.design(mut table)
+            let spare: Vec<f32> = Vec.filled(f.spare(), 0.0)
+            f.design(mut table, mut spare)
             for row in 0..f.rows() {
                 let sum = 0.0f64
                 for j in 0..f.taps { sum += table[row * f.taps + j].to_f64() }

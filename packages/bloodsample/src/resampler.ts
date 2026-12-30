@@ -11,10 +11,15 @@ interface Filter {
   den: number
   quality: number
   taps: number
-  floats: Float32Array
-  /** For simple ratios, unless the filter is too long for sums of 32 bits. */
+  /** Unless the filter is too long for sums of 32 bits, or has too many phases. */
   integers: Int16Array | undefined
+  /** Made when it is needed. */
+  floats: Float32Array | undefined
 }
+
+/** The filters in use. Streams that share one share its tables, which can have 500 KB. */
+const filters = new WeakMap<Wasm, Filter[]>()
+const KEPT_FILTERS = 16
 
 interface Voice {
   start: number
@@ -41,22 +46,37 @@ function choose(wasm: Wasm, num: number, den: number, quality: number): Filter {
   const factor = gcd(num, den)
   num /= factor
   den /= factor
+  const known = filters.get(wasm) ?? []
+  filters.set(wasm, known)
+  const same = known.find((f) => f.num === num && f.den === den && f.quality === quality)
+  if (same) return same
+
   const { call } = wasm
   const taps = call.b_taps(num, den, quality) >>> 0
   if (taps === 0) throw new RangeError('bloodsample: the filter for this ratio is too long')
-  const length = call.b_floats_length(num, den, quality) >>> 0
-  const short = call.b_integers_length(num, den, quality) >>> 0
-  wasm.reserve(length * 4, short * 2)
-  wasm.unload()
-  const { table } = wasm
-  const work = wasm.work(length * 4)
-  call.b_design(num, den, quality, table, length)
-  const fits = short > 0 && call.b_quantize(num, den, quality, table, length, work, short) !== 0
-  return {
-    num, den, quality, taps,
-    floats: wasm.f32.slice(table >>> 2, (table >>> 2) + length),
-    integers: fits ? wasm.i16.slice(work >>> 1, (work >>> 1) + short) : undefined,
+  const filter: Filter = { num, den, quality, taps, integers: undefined, floats: undefined }
+  const length = call.b_integers_length(num, den, quality) >>> 0
+  const table = design(wasm, filter, length * 2)
+  const work = wasm.work(table.length * 4)
+  if (length > 0 && call.b_quantize(num, den, quality, wasm.table, table.length, work, length) !== 0) {
+    filter.integers = wasm.i16.slice(work >>> 1, (work >>> 1) + length)
+  } else {
+    filter.floats = table.slice()
   }
+  known.push(filter)
+  if (known.length > KEPT_FILTERS) known.shift()
+  return filter
+}
+
+/** Makes the float table of a filter in WASM memory, with room for so many bytes after it. */
+function design(wasm: Wasm, { num, den, quality }: Filter, after: number): Float32Array {
+  const { call } = wasm
+  const length = call.b_floats_length(num, den, quality) >>> 0
+  const spare = call.b_spare_length(num, den, quality) >>> 0
+  wasm.reserve(length * 4, Math.max(after, spare * 4))
+  wasm.unload()
+  call.b_design(num, den, quality, wasm.table, length, wasm.work(length * 4), spare)
+  return wasm.f32.subarray(wasm.table >>> 2, (wasm.table >>> 2) + length)
 }
 
 /**
@@ -164,10 +184,11 @@ export class SpeexResampler {
   ): void {
     const wasm = this.#wasm
     const { call } = wasm
-    const { num, den, quality, taps } = this.#filter
-    const integers = input instanceof Int16Array && this.#filter.integers && toIntegers(voice) ? this.#filter.integers : undefined
+    const filter = this.#filter
+    const { num, den, quality, taps } = filter
+    const integers = input instanceof Int16Array && filter.integers && toIntegers(voice) ? filter.integers : undefined
     if (!integers) toFloats(voice)
-    const table = integers ?? this.#filter.floats
+    const table = integers ?? (filter.floats ??= design(wasm, filter, 0).slice())
     const before = voice.history.length
     const length = before + size
 
@@ -204,11 +225,9 @@ export class SpeexResampler {
 
     if (encode) {
       encode(samples, n, wasm.codes, ROOM)
-      copyOut(wasm.u8, wasm.codes, output, count.outLen, outStride, n)
-    } else if (output instanceof Float32Array) {
-      copyOut(wasm.f32, samples >>> 2, output, count.outLen, outStride, n)
+      copyOut(wasm.coded.first(n), output, count.outLen, outStride)
     } else {
-      copyOut(wasm.i16, samples >>> 1, output, count.outLen, outStride, n)
+      copyOut(output instanceof Float32Array ? wasm.floats.first(n) : wasm.integers.first(n), output, count.outLen, outStride)
     }
     count.inLen += Math.max(done + after - before, 0)
     count.outLen += n
@@ -323,7 +342,7 @@ function copyIn(from: Samples, at: number, stride: number, heap: Samples, to: nu
   else for (let i = 0; i < n; i++) heap[to + i] = from[(at + i) * stride]!
 }
 
-function copyOut(heap: Samples, from: number, to: Samples, at: number, stride: number, n: number): void {
-  if (stride === 1) to.set(heap.subarray(from, from + n), at)
-  else for (let i = 0; i < n; i++) to[(at + i) * stride] = heap[from + i]!
+function copyOut(from: Samples, to: Samples, at: number, stride: number): void {
+  if (stride === 1) to.set(from, at)
+  else for (let i = 0; i < from.length; i++) to[(at + i) * stride] = from[i]!
 }

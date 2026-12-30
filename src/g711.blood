@@ -2,7 +2,9 @@
 ///
 /// Both laws keep a sign, the place of the highest bit and the four bits after it. They differ in
 /// what they do with the smallest samples, in the bits they flip, and in the bias of mu-law. A
-/// `Law` holds those differences, and one kernel serves both.
+/// `Law` holds those differences, and one kernel serves both. Which law it is stays hidden from the
+/// compiler: a table that it knows is written into the loop as constants, which V8 builds again on
+/// every pass.
 namespace bloodsample.g711;
 
 /// The tables are read with bits 7 to 14 of a sample, four bits at a time, or with a segment.
@@ -14,17 +16,24 @@ priv struct Law {
     limit: i16
     /// What moves the highest bit of a size to bit 14, by the low and the high four bits.
     lift_low: [u8; 16]
-    /// The segment of a size, times sixteen, by the low four bits.
+    lift_high: [u8; 16]
+    /// The segment of a size, times sixteen, in the same way. The high four bits win unless they are
+    /// zero.
     segment_low: [u8; 16]
+    segment_high: [u8; 16]
     /// The size of a code is `(mantissa * 8 + base) * scale - bias`, by its segment.
     base: [u8; 16]
     scale: [u8; 16]
 }
 
+priv const LAWS: [Law; 2] = [MULAW, ALAW]
+
 priv const MULAW: Law = Law {
     flip: 0xff, bias: 132, limit: 32635,
     lift_low: [255, 128, 64, 64, 32, 32, 32, 32, 16, 16, 16, 16, 16, 16, 16, 16],
+    lift_high: [255, 8, 4, 4, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1],
     segment_low: [0, 0, 16, 16, 32, 32, 32, 32, 48, 48, 48, 48, 48, 48, 48, 48],
+    segment_high: [0, 64, 80, 80, 96, 96, 96, 96, 112, 112, 112, 112, 112, 112, 112, 112],
     base: [132, 132, 132, 132, 132, 132, 132, 132, 0, 0, 0, 0, 0, 0, 0, 0],
     scale: [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0],
 }
@@ -33,14 +42,12 @@ priv const MULAW: Law = Law {
 priv const ALAW: Law = Law {
     flip: 0xd5, bias: 0, limit: 32767,
     lift_low: [64, 64, 64, 64, 32, 32, 32, 32, 16, 16, 16, 16, 16, 16, 16, 16],
+    lift_high: [255, 8, 4, 4, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1],
     segment_low: [16, 16, 16, 16, 32, 32, 32, 32, 48, 48, 48, 48, 48, 48, 48, 48],
+    segment_high: [0, 64, 80, 80, 96, 96, 96, 96, 112, 112, 112, 112, 112, 112, 112, 112],
     base: [4, 132, 132, 132, 132, 132, 132, 132, 0, 0, 0, 0, 0, 0, 0, 0],
     scale: [2, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0],
 }
-
-/// The same two tables by the high four bits. These win over the low ones unless they are zero.
-priv const LIFT_HIGH: [u8; 16] = [255, 8, 4, 4, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1]
-priv const SEGMENT_HIGH: [u8; 16] = [0, 64, 80, 80, 96, 96, 96, 96, 112, 112, 112, 112, 112, 112, 112, 112]
 
 /// The low byte of each lane.
 @inline(always)
@@ -61,17 +68,17 @@ priv fn encode_16(law: Law, s: simd<i16, 16>) -> simd<u8, 16> {
     let low = top & std.simd.u8x16.splat(15)
     let high = top >> 4u8
     let lift = std.simd.u8x16.min(
-        std.simd.u8x16.swizzle(std.simd.u8x16.from_array(LIFT_HIGH), high),
+        std.simd.u8x16.swizzle(std.simd.u8x16.from_array(law.lift_high), high),
         std.simd.u8x16.swizzle(std.simd.u8x16.from_array(law.lift_low), low),
     )
     let segment = std.simd.u8x16.max(
-        std.simd.u8x16.swizzle(std.simd.u8x16.from_array(SEGMENT_HIGH), high),
+        std.simd.u8x16.swizzle(std.simd.u8x16.from_array(law.segment_high), high),
         std.simd.u8x16.swizzle(std.simd.u8x16.from_array(law.segment_low), low),
     )
     // Bits 10 to 14 now hold the highest bit, worth 16, and the four after it.
     let mantissa = low_bytes((size * std.simd.i16x16.widen_u8(lift)) >> 10i16)
     let code = segment + mantissa - std.simd.u8x16.splat(16)
-    let negative = std.simd.boolx16.select_u8(s < zero, 0x80, 0)
+    let negative = low_bytes(s >> 8i16) & std.simd.u8x16.splat(0x80)
     code ^ std.simd.u8x16.splat(law.flip) ^ negative
 }
 
@@ -87,8 +94,8 @@ priv fn decode_16(law: Law, codes: simd<u8, 16>) -> simd<i16, 16> {
     std.simd.i16x16.select(negative, std.simd.i16x16.splat(0) - size, size)
 }
 
-@inline(always)
-priv fn encode(law: Law, pcm: [i16], mut out: [u8]) requires out.len() >= pcm.len() {
+priv fn encode(which: u64, pcm: [i16], mut out: [u8]) requires out.len() >= pcm.len() {
+    let law = LAWS[which.black_box()]
     let whole = pcm.len() / 16 * 16
     let i: u64 = 0
     while i < whole {
@@ -102,8 +109,8 @@ priv fn encode(law: Law, pcm: [i16], mut out: [u8]) requires out.len() >= pcm.le
     for j in whole..pcm.len() { out[j] = codes[j - whole] }
 }
 
-@inline(always)
-priv fn decode(law: Law, codes: [u8], mut out: [i16]) requires out.len() >= codes.len() {
+priv fn decode(which: u64, codes: [u8], mut out: [i16]) requires out.len() >= codes.len() {
+    let law = LAWS[which.black_box()]
     let whole = codes.len() / 16 * 16
     let i: u64 = 0
     while i < whole {
@@ -117,7 +124,7 @@ priv fn decode(law: Law, codes: [u8], mut out: [i16]) requires out.len() >= code
     for j in whole..codes.len() { out[j] = pcm[j - whole] }
 }
 
-pub fn encode_mulaw(pcm: [i16], mut out: [u8]) requires out.len() >= pcm.len() { encode(MULAW, pcm, mut out) }
-pub fn decode_mulaw(codes: [u8], mut out: [i16]) requires out.len() >= codes.len() { decode(MULAW, codes, mut out) }
-pub fn encode_alaw(pcm: [i16], mut out: [u8]) requires out.len() >= pcm.len() { encode(ALAW, pcm, mut out) }
-pub fn decode_alaw(codes: [u8], mut out: [i16]) requires out.len() >= codes.len() { decode(ALAW, codes, mut out) }
+pub fn encode_mulaw(pcm: [i16], mut out: [u8]) requires out.len() >= pcm.len() { encode(0, pcm, mut out) }
+pub fn decode_mulaw(codes: [u8], mut out: [i16]) requires out.len() >= codes.len() { decode(0, codes, mut out) }
+pub fn encode_alaw(pcm: [i16], mut out: [u8]) requires out.len() >= pcm.len() { encode(1, pcm, mut out) }
+pub fn decode_alaw(codes: [u8], mut out: [i16]) requires out.len() >= codes.len() { decode(1, codes, mut out) }

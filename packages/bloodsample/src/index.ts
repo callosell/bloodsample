@@ -35,7 +35,7 @@ export function createBloodsample(module: WebAssembly.Module): Bloodsample {
       const n = Math.min(pcm.length - at, CHUNK)
       wasm.i16.set(n === pcm.length ? pcm : pcm.subarray(at, at + n), wasm.samples >>> 1)
       codec(wasm.samples, n, wasm.codes, CHUNK)
-      out.set(wasm.u8.subarray(wasm.codes, wasm.codes + n), at)
+      out.set(wasm.coded.first(n), at)
     }
     return out
   }
@@ -46,7 +46,7 @@ export function createBloodsample(module: WebAssembly.Module): Bloodsample {
       const n = Math.min(codes.length - at, CHUNK)
       wasm.u8.set(n === codes.length ? codes : codes.subarray(at, at + n), wasm.codes)
       codec(wasm.codes, n, wasm.samples, CHUNK)
-      out.set(wasm.i16.subarray(wasm.samples >>> 1, (wasm.samples >>> 1) + n), at)
+      out.set(wasm.integers.first(n), at)
     }
     return out
   }

@@ -21,11 +21,18 @@ pub fn b_integers_length(num: u32, den: u32, quality: u32) -> u32 {
     f.integers().to_u32()
 }
 
+/// How many floats `b_design` needs beside the table.
+@export("b_spare_length")
+pub fn b_spare_length(num: u32, den: u32, quality: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    f.spare().to_u32()
+}
+
 @export("b_design")
-pub fn b_design(num: u32, den: u32, quality: u32, mut floats: [f32]) -> bool {
+pub fn b_design(num: u32, den: u32, quality: u32, mut floats: [f32], mut spare: [f32]) -> bool {
     let .Some(f) = Filter.choose(num, den, quality) else { return false }
-    if floats.len() != f.rows() * f.taps { return false }
-    f.design(mut floats)
+    if floats.len() != f.rows() * f.taps || spare.len() != f.spare() { return false }
+    f.design(mut floats, mut spare)
     true
 }
 

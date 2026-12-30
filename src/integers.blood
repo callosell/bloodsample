@@ -1,4 +1,4 @@
-/// Speex's direct filters in 16-bit integers, eight taps in one instruction.
+/// Speex's filters in 16-bit integers, eight taps in one instruction.
 ///
 /// A row holds each tap in 19 bits, which leaves an error far under one step of the output. The
 /// middle taps are too large for that: they keep the lower part there, and the upper part in 15
@@ -10,10 +10,10 @@ namespace bloodsample;
 @inline(always)
 pub fn Filter.middle(f: Filter) -> u64 { std.num.min(f.taps, 16) }
 
-/// The length of the table, or 0 when the filter has none: it is not direct, or so long that the
-/// rounding of its taps would add up to more than the rounding of the output.
+/// The length of the table, or 0 when the filter has none: it has too many phases, or it is so long
+/// that the rounding of its taps would add up to more than the rounding of the output.
 pub fn Filter.integers(f: Filter) -> u64 {
-    if f.direct && f.taps <= 512 { f.rows() * (f.taps + f.middle()) } else { 0 }
+    if f.full && f.taps <= 512 { f.rows() * (f.taps + f.middle()) } else { 0 }
 }
 
 /// Fills `out` from the float table. `false` when some input could overflow a sum. Then only the
@@ -53,49 +53,73 @@ priv fn fits(row: [i16]) -> bool {
 }
 
 @inline(always)
-priv fn eight(x: [i16], h: [i16], j: u64) -> simd<i32, 4> {
-    std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, j), std.simd.i16x8.load_slice(h, j))
+priv fn eight(x: [i16], h: simd<i16, 8>, j: u64) -> simd<i32, 4> {
+    std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, j), h)
 }
 
-/// The lower parts, in 29 bits.
+/// The sums of two outputs that have the same row, so that its taps are loaded once for both.
+/// `row` holds the lower parts and then the upper ones. The result has 29 bits.
 @inline(always) @overflow(wrap)
-priv fn lower(x: [i16], h: [i16]) -> simd<i32, 4> requires x.len() == h.len() {
+priv fn sums(x: [i16], y: [i16], row: [i16], taps: u64) -> (simd<i32, 4>, simd<i32, 4>)
+    requires x.len() == taps && y.len() == taps && row.len() > taps {
     let zero = std.simd.i32x4.splat(0)
     let (a, b, c, d) = (zero, zero, zero, zero)
-    let n = x.len()
+    let (e, f, g, i) = (zero, zero, zero, zero)
     let j: u64 = 0
-    while j + 32 <= n {
-        let u = x[j..j + 32]
-        let v = h[j..j + 32]
-        a = a + eight(u, v, 0)
-        b = b + eight(u, v, 8)
-        c = c + eight(u, v, 16)
-        d = d + eight(u, v, 24)
+    while j + 32 <= taps {
+        let (u, v, w) = (x[j..j + 32], y[j..j + 32], row[j..j + 32])
+        let h = std.simd.i16x8.load_slice(w, 0)
+        a = a + eight(u, h, 0)
+        e = e + eight(v, h, 0)
+        h = std.simd.i16x8.load_slice(w, 8)
+        b = b + eight(u, h, 8)
+        f = f + eight(v, h, 8)
+        h = std.simd.i16x8.load_slice(w, 16)
+        c = c + eight(u, h, 16)
+        g = g + eight(v, h, 16)
+        h = std.simd.i16x8.load_slice(w, 24)
+        d = d + eight(u, h, 24)
+        i = i + eight(v, h, 24)
         j += 32
     }
-    while j + 8 <= n {
-        a = a + eight(x[j..j + 8], h[j..j + 8], 0)
+    while j + 8 <= taps {
+        let h = std.simd.i16x8.load_slice(row[j..j + 8], 0)
+        a = a + eight(x[j..j + 8], h, 0)
+        e = e + eight(y[j..j + 8], h, 0)
         j += 8
     }
-    (a >> 5i32) + (b >> 5i32) + (c >> 5i32) + (d >> 5i32)
+    let first = (a >> 5i32) + (b >> 5i32) + (c >> 5i32) + (d >> 5i32)
+    let second = (e >> 5i32) + (f >> 5i32) + (g >> 5i32) + (i >> 5i32)
+    // The upper parts. Two taps are under 2, so each product has room.
+    let middle = std.num.min(taps, 16)
+    let from = (taps - middle) / 2
+    j = 0
+    while j + 8 <= middle {
+        let h = std.simd.i16x8.load_slice(row[taps + j..taps + j + 8], 0)
+        first = first + (eight(x[from + j..from + j + 8], h, 0) >> 1i32)
+        second = second + (eight(y[from + j..from + j + 8], h, 0) >> 1i32)
+        j += 8
+    }
+    (first, second)
 }
 
-/// The upper parts, in 29 bits. Two taps are under 2, so each product has room.
+/// The whole sum has room for a gain of 4, and no filter has more than 3.1.
 @inline(always) @overflow(wrap)
-priv fn upper(x: [i16], h: [i16]) -> simd<i32, 4> requires x.len() == h.len() && x.len() >= 8 {
-    let a = eight(x, h, 0) >> 1i32
-    if x.len() < 16 { a } else { a + (eight(x, h, 8) >> 1i32) }
+priv fn to_sample(sum: simd<i32, 4>) -> i16 {
+    std.num.max(std.num.min((std.simd.i32x4.reduce_add(sum) + 8192) >> 14, 32767), -32768).to_i16()
 }
 
 /// Fills `out` with what `work` makes ready, and returns how many samples that is. The phone rates
-/// have loops of their own at quality 3 and 5, which Speex calls VoIP and desktop. The compiler
-/// unrolls those.
+/// have loops of their own at quality 3, 4 and 5, which the compiler unrolls.
 pub fn convert_integers(f: Filter, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64
     requires table.len() == f.integers() && !table.is_empty() {
     match f.taps {
         48 => run(f, 48, c, work, table, mut out)
         72 => run(f, 72, c, work, table, mut out)
         144 => run(f, 144, c, work, table, mut out)
+        64 => run(f, 64, c, work, table, mut out)
+        96 => run(f, 96, c, work, table, mut out)
+        192 => run(f, 192, c, work, table, mut out)
         80 => run(f, 80, c, work, table, mut out)
         120 => run(f, 120, c, work, table, mut out)
         240 => run(f, 240, c, work, table, mut out)
@@ -103,31 +127,35 @@ pub fn convert_integers(f: Filter, c: Channel, work: [i16], table: [i16], mut ou
     }
 }
 
-/// The whole sum has room for a gain of 4, and no filter has more than 3.1.
+/// Goes through the outputs in groups of `den`, two groups at a time: the same place in both has
+/// the same row.
 @inline(always) @overflow(wrap)
 priv fn run(f: Filter, taps: u64, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64 {
     let l = f.den.to_u64()
+    let m = f.num.to_u64()
     // Divided here, because the check for zero would keep it in the loop.
-    let whole = f.num.to_u64() / l
-    let rest = f.num.to_u64() % l
-    let middle = std.num.min(taps, 16)
-    let first = (taps - middle) / 2
-    let width = taps + middle
-    let at = c.start.to_u64()
-    let phase = c.frac.to_u64()
+    let (whole, rest) = (m / l, m % l)
+    let width = taps + std.num.min(taps, 16)
+    let (at, phase) = (c.start.to_u64(), c.frac.to_u64())
     let n = c.ready(f, work.len(), out.len())
-    for k in 0..n {
-        let x = work[at..at + taps]
-        let h = table[phase * width..phase * width + width]
-        let sum = lower(x, h[0..taps]) + upper(x[first..first + middle], h[taps..width])
-        let y = (std.simd.i32x4.reduce_add(sum) + 8192) >> 14
-        out[k] = std.num.max(std.num.min(y, 32767), -32768).to_i16()
-        at += whole
-        phase += rest
-        if phase >= l {
-            phase -= l
-            at += 1
+    let k: u64 = 0
+    while k < n {
+        for i in k..std.num.min(k + l, n) {
+            let row = table[phase * width..phase * width + width]
+            let x = work[at..at + taps]
+            let y = if i + l < n { work[at + m..at + m + taps] } else { x }
+            let (first, second) = sums(x, y, row, taps)
+            out[i] = to_sample(first)
+            if i + l < n { out[i + l] = to_sample(second) }
+            at += whole
+            phase += rest
+            if phase >= l {
+                phase -= l
+                at += 1
+            }
         }
+        at += m
+        k += 2 * l
     }
     n
 }
