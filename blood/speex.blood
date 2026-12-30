@@ -187,12 +187,9 @@ priv fn dot(x: [f32], h: [f32]) -> f32 requires x.len() == h.len() {
     std.simd.f32x4.reduce_add((a + b) + (c + d))
 }
 
+/// The cast clips: in Blood a float too large for an integer gives the largest integer.
 @inline(always)
-priv fn to_sample(x: f32) -> i16 {
-    if x < -32767.5 { return -32768 }
-    if x > 32766.5 { return 32767 }
-    std.f64.floor(x.to_f64() + 0.5).to_i16()
-}
+priv fn to_sample(x: f32) -> i16 { std.f64.floor(x.to_f64() + 0.5).to_i16() }
 
 /// The weights of four neighbouring rows at `t` between the middle two. Speex: "MMSE-optimal on a
 /// sinc".
