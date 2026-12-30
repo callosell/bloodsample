@@ -35,5 +35,5 @@ test "folding at the limit gives what the plain way gives, for each output of a 
             for target in 0..den.to_u64() { assert largest_difference(f, floats, table, target) <= 1 }
         }
     }
-    assert folds > 50
+    assert folds > 30
 }

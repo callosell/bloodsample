@@ -11,7 +11,8 @@
     "test": "tools/test.sh",
     "compare": "tsc -p packages/bloodsample && node tools/compare.ts",
     "bench": "tools/bench.sh",
-    "test:x86": "tools/x86.sh"
+    "test:x86": "tools/linux.sh amd64",
+    "test:arm": "tools/linux.sh arm64"
   },
   "devDependencies": {
     "@alexanderolsen/libsamplerate-js": "2.1.2",
