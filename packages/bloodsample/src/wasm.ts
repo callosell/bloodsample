@@ -16,7 +16,11 @@ interface Exports {
     num: number, den: number, quality: number,
     floats: number, floatsLength: number, integers: number, integersLength: number,
   ): number
-  b_integers: Convert
+  /** `mirror` is room for a copy of the samples to work on. */
+  b_integers(
+    num: number, den: number, quality: number, position: number, work: number, length: number,
+    table: number, tableLength: number, mirror: number, mirrorLength: number, out: number, room: number, done: number,
+  ): number
   b_floats: Convert
   b_floats_to_integers: Convert
   b_to_floats(integers: number, length: number, floats: number, room: number): void

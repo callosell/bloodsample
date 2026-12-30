@@ -11,14 +11,15 @@ priv fn integer_clips(num: u32, den: u32, quality: u32) -> bool {
     let table: Vec<i16> = Vec.filled(f.integers(), 0)
     if !f.quantize(floats, mut table) { return false }
     let work: Vec<i16> = Vec.filled(f.taps, 0)
+    let mirror: Vec<i16> = Vec.filled(f.taps, 0)
     let out: [i16; 1] = [0i16; 1]
     for frac in 0..den {
         let row = frac.to_u64() * f.taps
         let c = Channel { start: 0, frac, magic: 0 }
         for j in 0..f.taps { work[j] = if floats[row + j] < 0.0 { -32768 } else { 32767 } }
-        if convert_integers(f, c, work, table, mut out) != 1 || out[0] != 32767 { return false }
+        if convert_integers(f, c, work, table, mut mirror, mut out) != 1 || out[0] != 32767 { return false }
         for j in 0..f.taps { work[j] = -1 - work[j] }
-        if convert_integers(f, c, work, table, mut out) != 1 || out[0] != -32768 { return false }
+        if convert_integers(f, c, work, table, mut mirror, mut out) != 1 || out[0] != -32768 { return false }
     }
     true
 }

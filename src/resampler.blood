@@ -102,7 +102,8 @@ priv fn Resampler.run_int(mut r: Resampler, channel: u64, input: [i16], in_strid
     let count = if !r.integers.is_empty() && r.voices[channel].to_integers() {
         let before = r.voices[channel].integers.len()
         append(mut r.voices[channel].integers, input, in_stride)
-        let n = convert_integers(r.filter, r.voices[channel].position, r.voices[channel].integers, r.integers, mut result)
+        let mirror: Vec<i16> = Vec.filled(r.voices[channel].integers.len(), 0)
+        let n = convert_integers(r.filter, r.voices[channel].position, r.voices[channel].integers, r.integers, mut mirror, mut result)
         finish(mut r.voices[channel].position, r.filter, mut r.voices[channel].integers, before, n)
     } else {
         r.voices[channel].to_floats()

@@ -61,6 +61,28 @@ test('frames of any size give what one long frame gives', () => {
   }
 })
 
+test('quiet and loud parts in one stream sound like Speex, up to the limit between them', () => {
+  const x = noise(48000, 32767)
+  // The limit itself, one step over it on each side, all of full scale, and half of it.
+  const kinds = [[-16384, 16383], [-16383, 16384], [-16385, 16382], [-32768, 32767], undefined] as const
+  const lengths = [1500, 37, 400, 900]
+  for (let at = 0, k = 0; at < x.length; k++) {
+    const part = x.subarray(at, at += lengths[k % lengths.length]!)
+    const kind = kinds[k % kinds.length]
+    part.forEach((s, i) => { part[i] = kind ? kind[s < 0 ? 0 : 1] : s >> 1 })
+  }
+  for (const [from, to] of [
+    [24000, 8000], [24000, 16000], [8000, 16000], [16000, 24000], [48000, 16000], [48000, 8000], [16000, 48000], [8000, 8000], [32000, 16000],
+  ] as const) {
+    for (const quality of QUALITIES) {
+      same(from, to, quality, x, 'loud and quiet parts')
+      const init = () => blood.resamplerInit(1, from, to, quality)
+      const pieces = compare(run(init(), x, 480, 1, 137, 960, 333, 7), run(init(), x, 960))
+      assert.ok(pieces.largest <= 1, `${from} to ${to} at ${quality}, in pieces: ${pieces.largest} steps`)
+    }
+  }
+})
+
 test('the worst possible input clips and never wraps', () => {
   for (const [from, to] of [[24000, 8000], [24000, 16000], [8000, 16000], [16000, 24000], [48000, 8000], [44100, 8000], [44100, 48000]] as const) {
     for (const quality of [0, 3, 5, 8, 10]) {

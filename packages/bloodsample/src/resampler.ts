@@ -211,8 +211,10 @@ export class SpeexResampler {
     wasm.u32[state] = voice.start
     wasm.u32[state + 1] = voice.frac
     wasm.u32[state + 2] = voice.magic
-    const convert = integers ? call.b_integers : output instanceof Float32Array ? call.b_floats : call.b_floats_to_integers
-    const n = convert(num, den, quality, position, work, length, wasm.table, table.length, samples, room, position + 12)
+    const convert = output instanceof Float32Array ? call.b_floats : call.b_floats_to_integers
+    const n = integers
+      ? call.b_integers(num, den, quality, position, work, length, wasm.table, table.length, work + length * 2, length, samples, room, position + 12)
+      : convert(num, den, quality, position, work, length, wasm.table, table.length, samples, room, position + 12)
     voice.start = wasm.u32[state]!
     voice.frac = wasm.u32[state + 1]!
     voice.magic = wasm.u32[state + 2]!

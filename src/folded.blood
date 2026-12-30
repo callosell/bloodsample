@@ -1,0 +1,392 @@
+/// Half the multiplications, for filters that are their own mirror image.
+///
+/// In these filters, two taps at the same distance from the middle are equal. So the two samples are
+/// added first, and multiplied once. The sum of two samples only has room in 16 bits when both are
+/// under half of full scale. Four groups of outputs at a time, a block, are looked at for that, and
+/// a block with a louder sample goes the plain way.
+///
+/// Between two samples, a third of the way and two thirds of the way are mirror images of each
+/// other. There the two outputs come from the same sums and differences of pairs: with `e` the
+/// half sum of the two taps and `o` their half difference, one output is the sum of
+/// `(x + z) * e` and `(x - z) * o`, and the other one is the difference.
+namespace bloodsample;
+
+/// Whether outputs of this filter can be folded: the ones on a sample, half way, and at thirds. In
+/// short filters it is not worth it.
+pub fn Filter.folds(f: Filter) -> bool {
+    f.full && f.taps >= 48 && f.taps <= 1024 && (f.den < 3 || f.den == 3 && f.num < 3)
+}
+
+/// The places for the pairs in a row, in whole vectors. When the pairs do not fill them, the second
+/// vector starts with four zeros, and reads four samples again.
+@inline(always)
+priv fn half(taps: u64) -> u64 { (taps / 2 + 7) / 8 * 8 }
+
+/// A row holds the lower parts of the taps, the upper parts, and one tap that has no partner. At
+/// thirds the taps have one bit more: two of them add up for each sample, and so do their errors.
+@inline(always)
+priv fn width(taps: u64, middle: u64) -> u64 { half(taps) + middle / 2 + 8 }
+
+/// The length of the folded rows, which come after the plain ones in the table.
+pub fn Filter.folded(f: Filter) -> u64 { if f.folds() { f.den.to_u64() * width(f.taps, f.middle()) } else { 0 } }
+
+/// Fills the folded rows from the float table. `false` when some input could overflow a sum.
+pub fn Filter.fold(f: Filter, table: [f32], mut out: [i16]) -> bool
+    requires f.folds() && table.len() == f.rows() * f.taps && out.len() == f.folded() {
+    let pairs = f.taps / 2
+    let upper = f.middle() / 2
+    let size = half(f.taps)
+    let width = width(f.taps, f.middle())
+    for i in 0..out.len() { out[i] = 0 }
+    for row in 0..f.den.to_u64() {
+        let place = row * width
+        let bits = f.bits() + if row > 0 && f.den == 3 { 1 } else { 0 }
+        for j in 0..pairs {
+            let (lower, high) = split(f.pair(table, row, j), bits, j >= pairs - upper)
+            if lower < -32767 || lower > 32767 { return false }
+            out[place + if j < 8 { j } else { j + size - pairs }] = lower.to_i16()
+            if j >= pairs - upper { out[place + size + j - (pairs - upper)] = high.to_i16() }
+        }
+        if !fits(out[place..place + size]) { return false }
+        // On a sample, the last tap has no partner. At thirds with two samples in between, the first.
+        let alone = if row == 0 { table[f.taps - 1] } else if row == 1 && f.den == 3 && f.num == 2 { table[2 * f.taps] } else { 0.0 }
+        out[place + size + upper] = split(alone.to_f64(), bits, false).0.to_i16()
+    }
+    true
+}
+
+/// The tap for the samples of pair `j`, counted from the outside.
+priv fn Filter.pair(f: Filter, table: [f32], row: u64, j: u64) -> f64 {
+    let n = f.taps
+    if f.den == 3 && row > 0 {
+        let i = j + f.num.to_u64() - 1
+        let a = table[f.num.to_u64() * n + i].to_f64()
+        let b = table[f.num.to_u64() * n + n - 1 - j].to_f64()
+        return if row == 1 { (a + b) / 2.0 / if i == n - 1 - j { 2.0 } else { 1.0 } } else { (a - b) / 2.0 }
+    }
+    // On a sample, the middle tap is its own partner.
+    table[row * n + j].to_f64() / if row == 0 && j == n / 2 - 1 { 2.0 } else { 1.0 }
+}
+
+/// Turns the samples around: what was last comes first.
+priv fn turn(x: [i16], mut out: [i16])
+    requires x.len() >= 8 && out.len() >= x.len() {
+    let n = x.len()
+    for i in 0..n / 8 { std.simd.i16x8.store_slice(turned(std.simd.i16x8.load_slice(x, i * 8)), mut out, n - 8 - i * 8) }
+    std.simd.i16x8.store_slice(turned(std.simd.i16x8.load_slice(x, n - 8)), mut out, 0)
+}
+
+@inline(always)
+priv fn turned(v: simd<i16, 8>) -> simd<i16, 8> {
+    let a = std.simd.i16x8.to_array(v)
+    std.simd.i16x8.from_array([a[7], a[6], a[5], a[4], a[3], a[2], a[1], a[0]])
+}
+
+/// Fills as many whole blocks of `out` as it has, and returns how many outputs that is. The first
+/// one is on the first sample of `work`. `mirror` is room for a copy of the samples.
+pub fn convert_folded(f: Filter, work: [i16], table: [i16], mut mirror: [i16], mut out: [i16]) -> u64
+    requires f.folds() && table.len() == f.integers() && mirror.len() >= work.len() && work.len() >= f.taps {
+    let (m, l) = (f.num.to_u64(), f.den.to_u64())
+    // From the first sample of a block to the last one of its last output.
+    let span = 3 * m + (l - 1) * m / l + f.taps
+    let count = out.len() / (4 * l)
+    let folded = table.len() - f.folded()
+    // The blocks from `quiet` to `b` are quiet. The samples up to `seen` were looked at.
+    let (quiet, b, seen) = (0u64, 0u64, 0u64)
+    while quiet < count {
+        let loud: u64 = 0
+        while b < count && loud == 0 {
+            let end = b * 4 * m + span
+            loud = last_loud(work, std.num.max(seen, b * 4 * m), end)
+            seen = end
+            if loud == 0 { b += 1 }
+        }
+        // A copy that is turned around costs too much for a few blocks.
+        if b - quiet >= 4 {
+            let x = work[quiet * 4 * m..(b - 1) * 4 * m + span]
+            turn(x, mut mirror)
+            folded_run(f, x, mirror[0..x.len()], table[folded..], mut out[quiet * 4 * l..b * 4 * l])
+            quiet = b
+        }
+        if loud > 0 { b = std.num.min((loud + 4 * m - 1) / (4 * m), count) }
+        if quiet < b {
+            plain_run(f, work[quiet * 4 * m..(b - 1) * 4 * m + span], table[0..folded], mut out[quiet * 4 * l..b * 4 * l])
+            quiet = b
+        }
+    }
+    count * 4 * l
+}
+
+/// The end of the last eight samples from `from` to `to` that have a loud one, or 0 when there are
+/// none.
+priv fn last_loud(x: [i16], from: u64, to: u64) -> u64
+    requires to >= 8 && to <= x.len() {
+    let end = to
+    while end > from {
+        // Quiet samples stay positive here. The others wrap.
+        let v = std.simd.i16x8.wrapping_add(std.simd.i16x8.load_slice(x, std.num.max(end, 8) - 8), std.simd.i16x8.splat(16384))
+        if std.simd.boolx8.any(v < std.simd.i16x8.splat(0)) { return end }
+        end -= std.num.min(end, 8)
+    }
+    0
+}
+
+/// Blocks with a loud sample. The phone rates have code of their own at quality 3, 5 and 8, because
+/// the compiler can do more when it knows every length. There, all but the filters of 240 taps stay
+/// in variables. Those do not fit in the registers, and loading them again is faster.
+@inline(never)
+priv fn plain_run(f: Filter, x: [i16], table: [i16], mut out: [i16]) {
+    match (f.num, f.den, f.taps) {
+        (3, 1, 144) => plain_blocks(true, 3, 1, 144, 16, 19, x, table, mut out)
+        (3, 1, 240) => plain_blocks(false, 3, 1, 240, 16, 19, x, table, mut out)
+        (3, 2, 72) => plain_blocks(true, 3, 2, 72, 16, 19, x, table, mut out)
+        (3, 2, 120) => plain_blocks(true, 3, 2, 120, 16, 19, x, table, mut out)
+        (1, 2, 48) => plain_blocks(true, 1, 2, 48, 16, 19, x, table, mut out)
+        (1, 2, 80) => plain_blocks(true, 1, 2, 80, 16, 19, x, table, mut out)
+        (2, 3, 48) => plain_blocks(true, 2, 3, 48, 16, 19, x, table, mut out)
+        (2, 3, 80) => plain_blocks(true, 2, 3, 80, 16, 19, x, table, mut out)
+        (3, 2, 240) => plain_blocks(false, 3, 2, 240, 16, 19, x, table, mut out)
+        (1, 2, 160) => plain_blocks(true, 1, 2, 160, 16, 19, x, table, mut out)
+        (2, 3, 160) => plain_blocks(true, 2, 3, 160, 16, 19, x, table, mut out)
+        _ => { convert_plain(f, 0, x, table, mut out) }
+    }
+}
+
+/// Blocks where all samples are quiet. `z` is `x` turned around.
+@inline(never)
+priv fn folded_run(f: Filter, x: [i16], z: [i16], rows: [i16], mut out: [i16]) {
+    match (f.num, f.den, f.taps) {
+        (3, 1, 144) => folded_blocks(true, 3, 1, 144, 16, 19, x, z, rows, mut out)
+        (3, 1, 240) => folded_blocks(true, 3, 1, 240, 16, 19, x, z, rows, mut out)
+        (3, 2, 72) => folded_blocks(true, 3, 2, 72, 16, 19, x, z, rows, mut out)
+        (3, 2, 120) => folded_blocks(true, 3, 2, 120, 16, 19, x, z, rows, mut out)
+        (1, 2, 48) => folded_blocks(true, 1, 2, 48, 16, 19, x, z, rows, mut out)
+        (1, 2, 80) => folded_blocks(true, 1, 2, 80, 16, 19, x, z, rows, mut out)
+        (2, 3, 48) => folded_blocks(true, 2, 3, 48, 16, 19, x, z, rows, mut out)
+        (2, 3, 80) => folded_blocks(true, 2, 3, 80, 16, 19, x, z, rows, mut out)
+        (3, 2, 240) => folded_blocks(true, 3, 2, 240, 16, 19, x, z, rows, mut out)
+        (3, 1, 480) => folded_blocks(false, 3, 1, 480, 48, 20, x, z, rows, mut out)
+        (1, 2, 160) => folded_blocks(true, 1, 2, 160, 16, 19, x, z, rows, mut out)
+        (2, 3, 160) => folded_blocks(true, 2, 3, 160, 16, 19, x, z, rows, mut out)
+        _ => if f.long() { folded_long(f, x, z, rows, mut out) } else { folded_short(f, x, z, rows, mut out) }
+    }
+}
+
+@inline(never)
+priv fn folded_short(f: Filter, x: [i16], z: [i16], rows: [i16], mut out: [i16]) {
+    folded_blocks(false, f.num.to_u64(), f.den.to_u64(), f.taps, 16, 19, x, z, rows, mut out)
+}
+@inline(never)
+priv fn folded_long(f: Filter, x: [i16], z: [i16], rows: [i16], mut out: [i16]) {
+    folded_blocks(false, f.num.to_u64(), f.den.to_u64(), f.taps, 48, 20, x, z, rows, mut out)
+}
+
+@inline(always) @overflow(wrap)
+priv fn plain_blocks(held: bool, m: u64, l: u64, taps: u64, middle: u64, bits: i32, x: [i16], table: [i16], mut out: [i16]) {
+    let span = 3 * m + (l - 1) * m / l + taps
+    let hold = held_rows(table, l, taps + middle, if held { (taps + middle) / 8 } else { 0 })
+    for b in 0..out.len() / (4 * l) {
+        plain_block(held, hold, m, l, taps, middle, bits, x[b * 4 * m..b * 4 * m + span], table, mut out, b * 4 * l)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn folded_blocks(held: bool, m: u64, l: u64, taps: u64, middle: u64, bits: i32, x: [i16], z: [i16], rows: [i16], mut out: [i16]) {
+    let span = 3 * m + (l - 1) * m / l + taps
+    let n = x.len()
+    let size = width(taps, middle)
+    let hold = held_rows(rows, l, size, if held { size / 8 - 1 } else { 0 })
+    for b in 0..out.len() / (4 * l) {
+        let at = b * 4 * m
+        folded_block(held, hold, m, l, taps, middle, bits, x[at..at + span], z[n - at - span..n - at], rows, mut out, b * 4 * l)
+    }
+}
+
+/// The outputs of a block, `k` at `k * m / l` samples from the start of `x`, for four groups.
+@inline(always) @overflow(wrap)
+priv fn plain_block(held: bool, hold: [[simd<i16, 8>; 32]; 3], m: u64, l: u64, taps: u64, middle: u64, bits: i32, x: [i16], table: [i16], mut out: [i16], to: u64) {
+    let fold = bits - 14
+    let width = taps + middle
+    // All outputs are stored at the end, so that the compiler can share the loads before that. Each
+    // store checks its bounds. One check for all would be slower: it leaves one long stretch of code,
+    // where the compilers run out of registers.
+    let done: [i16; 12] = [0i16; 12]
+    // When the rate goes up, the first two outputs need the same samples.
+    let twins = m < l
+    let next = if twins { m } else { 0 }
+    let t = sums(false, twins, false, held, hold[0], hold[next], taps, middle, fold, m, x, x, 0, 0, table[0..width], table[next * width..next * width + width])
+    for w in 0..4u64 {
+        done[w * l] = clip(std.simd.i32x4.reduce_add(t[w]))
+        if twins { done[w * l + 1] = clip(std.simd.i32x4.reduce_add(t[4 + w])) }
+    }
+    // After those there is at most one more.
+    let i: u64 = if twins { 2 } else { 1 }
+    if i < l {
+        let last = i * m % l
+        let row = table[last * width..last * width + width]
+        let t = sums(false, false, false, held, hold[last], hold[last], taps, middle, fold, m, x, x, i * m / l, 0, row, row)
+        for w in 0..4u64 { done[w * l + i] = clip(std.simd.i32x4.reduce_add(t[w])) }
+    }
+    for i in 0..4 * l { out[to + i] = done[i] }
+}
+
+/// The first vectors of each row, in variables, so that no block has to load them.
+@inline(always) @overflow(wrap)
+priv fn held_rows(rows: [i16], l: u64, size: u64, count: u64) -> [[simd<i16, 8>; 32]; 3] {
+    let none: [simd<i16, 8>; 32] = [std.simd.i16x8.splat(0); 32]
+    let hold = [none; 3]
+    for row in 0..l {
+        for i in 0..count { hold[row][i] = std.simd.i16x8.load_slice(rows, row * size + i * 8) }
+    }
+    hold
+}
+
+/// The same from pairs. `z` is `x` turned around.
+@inline(always) @overflow(wrap)
+priv fn folded_block(held: bool, hold: [[simd<i16, 8>; 32]; 3], m: u64, l: u64, taps: u64, middle: u64, bits: i32, x: [i16], z: [i16], rows: [i16], mut out: [i16], to: u64) {
+    let size = width(taps, middle)
+    let fold = bits - 14
+    let alone = half(taps) + middle / 2
+    let done: [i16; 12] = [0i16; 12]
+    // On a sample. The partner of the first one is the last but one.
+    let row = rows[0..size]
+    let t = sums(true, false, l == 1, held, hold[0], hold[0], taps, middle, fold, m, x, z, 0, taps - 2, row, row)
+    for w in 0..4u64 { done[w * l] = to_sample(t[w], x[w * m + taps - 1], row[alone], fold) }
+    if l == 2 {
+        // Half way. The partner of the first one is the last.
+        let at = m / 2
+        let row = rows[size..2 * size]
+        let t = sums(true, false, false, held, hold[1], hold[1], taps, middle, fold, m, x, z, at, at + taps - 1, row, row)
+        for w in 0..4u64 { done[w * l + 1] = to_sample(t[w], 0, 0, fold) }
+    }
+    if l == 3 {
+        let (even, odd) = (rows[size..2 * size], rows[2 * size..3 * size])
+        let fold = fold + 1
+        let t = sums(true, true, false, held, hold[1], hold[2], taps, middle, fold, m, x, z, m - 1, taps - 1, even, odd)
+        for w in 0..4u64 {
+            done[w * l + 1] = to_sample(t[w] + t[4 + w], x[w * m], even[alone], fold)
+            done[w * l + 2] = to_sample(t[w] - t[4 + w], x[w * m + (m - 1) * taps], even[alone], fold)
+        }
+    }
+    for i in 0..4 * l { out[to + i] = done[i] }
+}
+
+/// The sums of four outputs, `m` samples apart. When `folded`, they are those of the pairs
+/// `x[first + j]` and `x[last - j]` with the taps in `row`, and those of their differences with
+/// `odd` from the fourth place on. Else they are those of the samples from `first` on, with both.
+/// Without `both`, the last four are not used. With `held`, the taps are in `hold` and `other`.
+@inline(always) @overflow(wrap)
+priv fn sums(folded: bool, both: bool, alone: bool, held: bool, hold: [simd<i16, 8>; 32], other: [simd<i16, 8>; 32], taps: u64, middle: u64, fold: i32, m: u64, x: [i16], z: [i16], first: u64, last: u64, row: [i16], odd: [i16]) -> [simd<i32, 4>; 8] {
+    let (n, size, uppers) = if folded { (taps / 2, half(taps), middle / 2) } else { (taps, taps, middle) }
+    let middle_at = if folded { n - uppers } else { (n - uppers) / 2 }
+    let (a, b, c, d) = (x[first..first + n], x[first + m..first + m + n], x[first + 2 * m..first + 2 * m + n], x[first + 3 * m..first + 3 * m + n])
+    let end = if folded { x.len() - 1 - last } else { 3 * m }
+    let back = if folded { z } else { x }
+    let (p, q, r, s) = (back[end..end + n], back[end - m..end - m + n], back[end - 2 * m..end - 2 * m + n], back[end - 3 * m..end - 3 * m + n])
+    let none: [simd<i32, 4>; 8] = [std.simd.i32x4.splat(0); 8]
+    let totals = none
+    // How far the samples are behind the taps after the first vector.
+    let skip = size - n
+    if held && alone {
+        // The compiler does not write out a loop of this size, so the four steps are written here.
+        // With more outputs in a block, a loop is faster: it needs fewer registers.
+        totals = add_held(0, both, totals, fold, skip, size, hold, other, a, b, c, d, p, q, r, s)
+        if size > 32 { totals = add_held(4, both, totals, fold, skip, size, hold, other, a, b, c, d, p, q, r, s) }
+        if size > 64 { totals = add_held(8, both, totals, fold, skip, size, hold, other, a, b, c, d, p, q, r, s) }
+        if size > 96 { totals = add_held(12, both, totals, fold, skip, size, hold, other, a, b, c, d, p, q, r, s) }
+        // The products of the upper parts have 29 bits already.
+        return add_pair(true, both, totals, hold[size / 8], other[size / 8], n - 8, a, b, c, d, p, q, r, s)
+    }
+    let j: u64 = 0
+    if skip > 0 {
+        let sums = add_pairs(8, folded, both, held, hold, other, 0, none, a[0..8], b[0..8], c[0..8], d[0..8], p[0..8], q[0..8], r[0..8], s[0..8], row[0..8], odd[0..8])
+        for g in 0..8u64 { totals[g] = sums[g] >> fold }
+        j = 8
+    }
+    while j + FOLD <= size {
+        let i = j - skip
+        let k = i + FOLD
+        let sums = add_pairs(FOLD, folded, both, held, hold, other, j / 8, none, a[i..k], b[i..k], c[i..k], d[i..k], p[i..k], q[i..k], r[i..k], s[i..k], row[j..j + FOLD], odd[j..j + FOLD])
+        for g in 0..8u64 { totals[g] = totals[g] + (sums[g] >> fold) }
+        j += FOLD
+    }
+    if j < size {
+        let sums = none
+        while j + 8 <= size {
+            let i = j - skip
+            let k = i + 8
+            sums = add_pairs(8, folded, both, held, hold, other, j / 8, sums, a[i..k], b[i..k], c[i..k], d[i..k], p[i..k], q[i..k], r[i..k], s[i..k], row[j..j + 8], odd[j..j + 8])
+            j += 8
+        }
+        for g in 0..8u64 { totals[g] = totals[g] + (sums[g] >> fold) }
+    }
+    j = 0
+    // The products of the upper parts have 29 bits already.
+    while j + 8 <= uppers {
+        let i = middle_at + j
+        let k = i + 8
+        totals = add_pairs(8, folded, both, held, hold, other, (size + j) / 8, totals, a[i..k], b[i..k], c[i..k], d[i..k], p[i..k], q[i..k], r[i..k], s[i..k], row[size + j..size + j + 8], odd[size + j..size + j + 8])
+        j += 8
+    }
+    totals
+}
+
+/// Adds four vectors of taps from `at` on, or what is left of them, to the totals.
+@inline(always) @overflow(wrap)
+priv fn add_held(at: u64, both: bool, totals: [simd<i32, 4>; 8], fold: i32, skip: u64, size: u64, hold: [simd<i16, 8>; 32], other: [simd<i16, 8>; 32], a: [i16], b: [i16], c: [i16], d: [i16], p: [i16], q: [i16], r: [i16], s: [i16]) -> [simd<i32, 4>; 8] {
+    let sums: [simd<i32, 4>; 8] = [std.simd.i32x4.splat(0); 8]
+    for v in at..std.num.min(at + 4, size / 8) {
+        let place = if v == 0 { 0 } else { v * 8 - skip }
+        sums = add_pair(true, both, sums, hold[v], other[v], place, a, b, c, d, p, q, r, s)
+    }
+    let result = totals
+    for g in 0..8u64 { result[g] = totals[g] + (sums[g] >> fold) }
+    result
+}
+
+/// Adds the products of `count` taps. Each slice is as long as the loop goes, so that the compiler
+/// checks its bounds once.
+@inline(always) @overflow(wrap)
+priv fn add_pairs(count: u64, folded: bool, both: bool, held: bool, hold: [simd<i16, 8>; 32], other: [simd<i16, 8>; 32], at: u64, sums: [simd<i32, 4>; 8], a: [i16], b: [i16], c: [i16], d: [i16], p: [i16], q: [i16], r: [i16], s: [i16], row: [i16], odd: [i16]) -> [simd<i32, 4>; 8] {
+    let result = sums
+    for i in 0..count / 8 {
+        let t = if held { hold[at + i] } else { std.simd.i16x8.load_slice(row, i * 8) }
+        let u = if held { other[at + i] } else { std.simd.i16x8.load_slice(odd, i * 8) }
+        result = add_pair(folded, both, result, t, u, i * 8, a, b, c, d, p, q, r, s)
+    }
+    result
+}
+
+/// Adds the products of eight taps with the sums of the pairs at `i`, and those of the taps in `odd`
+/// with their differences.
+@inline(always) @overflow(wrap)
+priv fn add_pair(folded: bool, both: bool, sums: [simd<i32, 4>; 8], even: simd<i16, 8>, odd: simd<i16, 8>, i: u64, a: [i16], b: [i16], c: [i16], d: [i16], p: [i16], q: [i16], r: [i16], s: [i16]) -> [simd<i32, 4>; 8] {
+    let (e, f, g, h) = (sums[0], sums[1], sums[2], sums[3])
+    let (t, u, v, w) = (sums[4], sums[5], sums[6], sums[7])
+    e = e + std.simd.i16x8.madd(sum(folded, a, p, i), even)
+    if both { t = t + std.simd.i16x8.madd(difference(folded, a, p, i), odd) }
+    f = f + std.simd.i16x8.madd(sum(folded, b, q, i), even)
+    if both { u = u + std.simd.i16x8.madd(difference(folded, b, q, i), odd) }
+    g = g + std.simd.i16x8.madd(sum(folded, c, r, i), even)
+    if both { v = v + std.simd.i16x8.madd(difference(folded, c, r, i), odd) }
+    h = h + std.simd.i16x8.madd(sum(folded, d, s, i), even)
+    if both { w = w + std.simd.i16x8.madd(difference(folded, d, s, i), odd) }
+    [e, f, g, h, t, u, v, w]
+}
+
+@inline(always)
+priv fn sum(folded: bool, x: [i16], z: [i16], i: u64) -> simd<i16, 8> {
+    let v = std.simd.i16x8.load_slice(x, i)
+    if folded { std.simd.i16x8.wrapping_add(v, std.simd.i16x8.load_slice(z, i)) } else { v }
+}
+@inline(always)
+priv fn difference(folded: bool, x: [i16], z: [i16], i: u64) -> simd<i16, 8> {
+    let v = std.simd.i16x8.load_slice(x, i)
+    if folded { std.simd.i16x8.wrapping_sub(v, std.simd.i16x8.load_slice(z, i)) } else { v }
+}
+
+/// The output for a sum of 29 bits, with the one product that has no pair.
+@inline(always) @overflow(wrap)
+priv fn to_sample(sum: simd<i32, 4>, x: i16, tap: i16, fold: i32) -> i16 {
+    clip(std.simd.i32x4.reduce_add(sum) + ((x.to_i32() * tap.to_i32()) >> fold))
+}

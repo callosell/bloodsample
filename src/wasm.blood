@@ -45,11 +45,12 @@ pub fn b_quantize(num: u32, den: u32, quality: u32, floats: [f32], mut integers:
 }
 
 /// These three return how many samples came out. The front of `work` is done with up to `done`.
+/// `mirror` is room for a copy of `work`.
 @export("b_integers")
-pub fn b_integers(num: u32, den: u32, quality: u32, mut c: Channel, work: [i16], table: [i16], mut out: [i16], mut done: u32) -> u32 {
+pub fn b_integers(num: u32, den: u32, quality: u32, mut c: Channel, work: [i16], table: [i16], mut mirror: [i16], mut out: [i16], mut done: u32) -> u32 {
     let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
-    if table.is_empty() || table.len() != f.integers() || work.len() < f.taps { return 0 }
-    let n = convert_integers(f, c, work, table, mut out)
+    if table.is_empty() || table.len() != f.integers() || work.len() < f.taps || mirror.len() < work.len() { return 0 }
+    let n = convert_integers(f, c, work, table, mut mirror, mut out)
     done = c.advance(f, work.len(), n).to_u32()
     n.to_u32()
 }
