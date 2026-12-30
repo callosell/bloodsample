@@ -33,7 +33,7 @@ const audio = createBloodsample(new WebAssembly.Module(readFileSync(file)))
 
 ## The resampler
 
-These are the functions of `speex_resampler.h`, with the same arguments in the same order.
+These are the functions of `speex_resampler.h`, with the same arguments in the same order. They give the same samples as Speex, to the last bit.
 
 | C | Here |
 | --- | --- |
@@ -67,7 +67,7 @@ Two functions are not in Speex: `processMulaw(channel, input, output)` and `proc
 
 There is nothing to free. A stream is a position and a few samples, kept in JavaScript. When it is no longer used, the garbage collector takes it.
 
-Streams with the same rates and quality share one filter. The package keeps the last 16 filters, so that a new stream starts at once. A filter has about 0.5 KB from 24 to 8 kHz at quality 5, 31 KB from 44.1 to 48 kHz, and at most about 500 KB for usual rates. To make one takes 0.03 to 0.7 ms, the first time only.
+Streams with the same rates and quality share one filter. The package keeps the last 16 filters, so that a new stream starts at once. A filter has about 1 KB from 24 to 8 kHz at quality 5, 24 KB from 44.1 to 48 kHz, and at most about 200 KB for usual rates. To make one takes 0.03 to 1 ms, the first time only.
 
 WASM memory holds one working block, which all streams use in turn. It grows to the longest filter in use and does not shrink. If a ratio needs more memory than there is, `resamplerInit` throws a `RangeError`.
 
