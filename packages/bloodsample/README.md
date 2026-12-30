@@ -65,7 +65,9 @@ Two functions are not in Speex: `processMulaw(channel, input, output)` and `proc
 
 ## Memory
 
-There is nothing to free. A stream is a position and a few samples, kept in JavaScript, and so is its filter table: up to about 60 KB for usual rates, and about 1.5 KB from 24 to 8 kHz at quality 5. When a stream is no longer used, the garbage collector takes all of it.
+There is nothing to free. A stream is a position and a few samples, kept in JavaScript. When it is no longer used, the garbage collector takes it.
+
+Streams with the same rates and quality share one filter. The package keeps the last 16 filters, so that a new stream starts at once. A filter has about 0.5 KB from 24 to 8 kHz at quality 5, 31 KB from 44.1 to 48 kHz, and at most about 500 KB for usual rates. To make one takes 0.03 to 0.7 ms, the first time only.
 
 WASM memory holds one working block, which all streams use in turn. It grows to the longest filter in use and does not shrink. If a ratio needs more memory than there is, `resamplerInit` throws a `RangeError`.
 
