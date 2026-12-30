@@ -20,7 +20,7 @@
         "workerd": "1.20261217.1",
       },
     },
-    "packages/bloodsample": {
+    "packages/typescript": {
       "name": "bloodsample",
       "version": "0.0.1",
     },
@@ -142,7 +142,7 @@
 
     "alawmulaw": ["alawmulaw@6.0.0", "", {}, "sha512-1aQJZX2Ax5X7Bq9j9Wkv0gczxexnkshlNNxTc0sD5DjAb+NIgfHkI3rpnjSgr6pK1s4V0Z7viBgE9/FHcIwkyw=="],
 
-    "bloodsample": ["bloodsample@workspace:packages/bloodsample"],
+    "bloodsample": ["bloodsample@workspace:packages/typescript"],
 
     "callsites": ["callsites@3.1.0", "", {}, "sha512-P8BjAsXvZS+VIDUI11hHCQEv74YT67YUi5JJFNWIqL235sBmjX4+qx9Muvls5ivyNENctx46xQLQ3aTuE7ssaQ=="],
 

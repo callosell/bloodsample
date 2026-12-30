@@ -1,0 +1,20 @@
+{
+  "name": "bloodsample",
+  "version": "0.1.0",
+  "description": "A fast audio resampler for phone and voice: SpeexDSP rewritten in Blood, with G.711 A-law and mu-law, as WebAssembly for Cloudflare Workers, Node and Bun",
+  "keywords": [
+    "resampler", "resample", "audio", "speex", "speexdsp", "g711", "mulaw", "alaw", "pcm",
+    "telephony", "voice", "wasm", "webassembly", "simd", "cloudflare-workers", "blood"
+  ],
+  "license": "MIT AND BSD-3-Clause",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./bloodsample.wasm": "./bloodsample.wasm"
+  },
+  "files": ["dist", "bloodsample.wasm", "THIRD-PARTY-NOTICES.md"],
+  "scripts": {
+    "prepack": "tsc -p ."
+  }
+}

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export SET="${SET:-phone}"
 [ -d node_modules ] || bun install --frozen-lockfile
-node_modules/.bin/tsc -p packages/bloodsample
+node_modules/.bin/tsc -p packages/typescript
 mkdir -p .build
 for engine in ${@:-workerd node bun}; do
   case $engine in

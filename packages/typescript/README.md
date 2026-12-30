@@ -1,8 +1,25 @@
-# bloodsample for JavaScript
+# bloodsample
 
-The SpeexDSP resampler, and G.711 A-law and mu-law, in one WebAssembly module with no imports. For Cloudflare Workers, Node and Bun.
+**The Speex resampler, rewritten in [Blood](https://github.com/anomalyco/blood). Same sound, a fraction of the time.** With G.711 A-law and mu-law, in one WebAssembly file with no imports. For Cloudflare Workers, Node and Bun.
 
-> **Not for production yet.** It is written in [Blood](https://github.com/anomalyco/blood), which is pre-alpha.
+> **Not for production yet.** Blood is pre-alpha, and no real phone call has used this.
+
+| 20 ms of sound, quality 5 | bloodsample | Speex |
+| --- | ---: | ---: |
+| 24 to 8 kHz | **1.85 us** | 7.14 us |
+| 24 to 16 kHz | **1.91 us** | 6.25 us |
+| 8 to 16 kHz | **1.31 us** | 4.25 us |
+| 16 to 24 kHz | **1.99 us** | 7.50 us |
+
+In Cloudflare's `workerd`, on an Apple M1. The speed on x86 was not measured yet.
+
+- At most the last bit of a 16-bit sample away from Speex, in 216 million samples of noise. Only one extreme test signal goes two steps, about once in 50,000 samples.
+- All of Speex's API: any two rates, quality 0 to 10, 16-bit and float samples, many channels.
+- Nothing to free.
+
+```sh
+npm install bloodsample
+```
 
 ## Use
 
@@ -27,6 +44,9 @@ up.processInt(0, audio.decodeMulaw(received), pcm16k)
 `createBloodsample` takes a compiled `WebAssembly.Module`, because Workers cannot compile WASM from bytes. In Node and Bun, compile it yourself:
 
 ```ts
+import { readFileSync } from 'node:fs'
+import { createBloodsample } from 'bloodsample'
+
 const file = new URL(import.meta.resolve('bloodsample/bloodsample.wasm'))
 const audio = createBloodsample(new WebAssembly.Module(readFileSync(file)))
 ```
@@ -75,4 +95,4 @@ The module itself has about 220 KB, or 61 KB compressed. The phone rates have co
 
 ## License
 
-BSD, the license of SpeexDSP, by Jean-Marc Valin and Thorvald Natvig. See [LICENSE](LICENSE).
+MIT. The resampler is derived from SpeexDSP by Jean-Marc Valin and Thorvald Natvig, and that part keeps its BSD license. [Third-party notices](THIRD-PARTY-NOTICES.md) has it in full. Keep that file with every copy.

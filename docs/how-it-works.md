@@ -1,0 +1,10 @@
+# How it works
+
+- **Integers.** One instruction multiplies eight samples, where floats do four. Each tap has 19 bits, or 20 in a filter of 256 taps or more, where more rounding adds up. The taps in the middle are too large for that, so their upper parts have a small table of their own.
+- **Overflow is checked for each filter.** A sum of 32 bits has room for some taps and not for others. When a filter is made, its taps are added up as the worst input would. If a sum could overflow, the filter uses floats. A test shows that the phone filters fit at every quality.
+- **One row of taps for each output.** For ratios such as 44.1 to 48 kHz, Speex goes through four rows and blends the sums with a cubic. The blend is the same each time a phase comes back, so here it is made once, with the filter. The sound is the same for a quarter of the work.
+- **Half the multiplications.** The filters for simple ratios, such as 24 to 8 kHz, are their own mirror image. So the two samples that have the same tap are added first, and multiplied once. The sum only has room in 16 bits when both samples are under half of full scale. Quiet stretches of about 10 ms or more go this way. Louder parts, and ratios such as 44.1 to 48 kHz, take each sample on its own.
+- **Up to eight outputs at a time.** Four outputs that use the same row go side by side. When the rate goes up, two neighbours can share their samples too. This helps most in `workerd`, which checks the bounds of memory in code for each load.
+- **The phone rates have code of their own** at quality 3, 5 and 8. The compiler knows every length there. The taps stay in registers, and all outputs of a block are stored at the end. That matters on x86, which has half the registers of ARM.
+- **Floats for the rest:** filters of more than 1,024 taps, such as 48 to 8 kHz at quality 10, and ratios with too many phases for a table of their own. These work as in Speex.
+- **A-law and mu-law are one kernel.** They differ in small tables. The highest bit of a sample comes from two lookups, and no code branches.

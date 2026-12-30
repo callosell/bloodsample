@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 const root = new URL('../', import.meta.url)
 export const compile = (path: string) => new WebAssembly.Module(readFileSync(new URL(path, root)))
-export const BLOOD = 'packages/bloodsample/bloodsample.wasm'
+export const BLOOD = 'packages/typescript/bloodsample.wasm'
 export const SPEEX = 'node_modules/@echogarden/speex-resampler-wasm/wasm/speex-resampler-simd.wasm'
 
 export function samplesOfWav(file: Uint8Array): Int16Array {

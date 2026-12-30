@@ -6,10 +6,10 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc -p packages/bloodsample",
+    "build": "tsc -p packages/typescript",
     "build:wasm": "tools/build.sh",
     "test": "tools/test.sh",
-    "compare": "tsc -p packages/bloodsample && node tools/compare.ts",
+    "compare": "tsc -p packages/typescript && node tools/compare.ts",
     "bench": "tools/bench.sh",
     "test:x86": "tools/linux.sh amd64",
     "test:arm": "tools/linux.sh arm64"

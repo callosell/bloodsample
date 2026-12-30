@@ -5,7 +5,7 @@ const config :Workerd.Config = (services = [(name = "bench", worker = .worker)])
 const worker :Workerd.Worker = (
   modules = [
     (name = "worker", esModule = embed "../.build/bench-worker.mjs"),
-    (name = "bloodsample.wasm", wasm = embed "../packages/bloodsample/bloodsample.wasm"),
+    (name = "bloodsample.wasm", wasm = embed "../packages/typescript/bloodsample.wasm"),
     (name = "speex.wasm", wasm = embed "../node_modules/@echogarden/speex-resampler-wasm/wasm/speex-resampler-simd.wasm"),
     (name = "rubato.wasm", wasm = embed "../node_modules/@pipedog/resampler-wasm/wasm/resampler.wasm"),
     (name = "blood-audio.wasm", wasm = embed "blood-audio.wasm"),

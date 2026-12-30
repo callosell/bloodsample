@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -d node_modules ] || bun install --frozen-lockfile
-node_modules/.bin/tsc -p packages/bloodsample
+node_modules/.bin/tsc -p packages/typescript
 node_modules/.bin/tsc -p tests
 
 # These three share nothing, so they run side by side.

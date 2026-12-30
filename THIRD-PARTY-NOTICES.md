@@ -1,6 +1,14 @@
-bloodsample is a rewrite of the resampler of SpeexDSP (libspeexdsp/resample.c), which Jean-Marc Valin
-and Thorvald Natvig wrote. It is derived from their work and is under their license:
+# Third-party notices
 
+bloodsample is under the MIT License (see [LICENSE](LICENSE)). It also has parts that come from the work of others. Those parts keep their own licenses, which are here in full. Keep this file with every copy.
+
+## SpeexDSP
+
+The resampler is derived from `libspeexdsp/resample.c` of [SpeexDSP](https://github.com/xiph/speexdsp), by Jean-Marc Valin and Thorvald Natvig: the design of the filters, the way a stream moves from call to call, and the functions. This covers the Blood code in `src/` that does this, and `bloodsample.wasm`, which is built from it.
+
+License: BSD, 3 clauses.
+
+```text
 Copyright (C) 2007-2008 Jean-Marc Valin
 Copyright (C) 2008      Thorvald Natvig
 
@@ -29,9 +37,15 @@ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
 STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
 ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
+```
 
-bloodsample.wasm also holds parts of the standard library of Blood (https://github.com/anomalyco/blood):
+## The standard library of Blood
 
+`bloodsample.wasm` holds parts of the standard library of [Blood](https://github.com/anomalyco/blood).
+
+License: MIT.
+
+```text
 MIT License
 
 Copyright (c) 2026 Anomaly
@@ -53,3 +67,4 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
