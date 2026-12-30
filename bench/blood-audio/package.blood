@@ -1,0 +1,8 @@
+/// Blood's own streaming resampler, from its `audio` package, for the benchmark.
+Package {
+    name: "blood_audio"
+    toolchain: "0.0.27"
+    caps: []
+    deps: [Dep { name: "audio", source: .Blood, caps: [] }]
+    ffi: Ffi { symbols: ["a_*"] }
+}

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Speed against Speex and alawmulaw: SET=phone tools/bench.sh [workerd] [node] [bun]. All three,
-# one after the other, if none is named. SET is phone, for the phone rates and the codecs, or other.
+# one after the other, if none is named. SET is phone, for the phone rates and the codecs, other, for
+# the other ratios, or libraries, for other resamplers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export SET="${SET:-phone}"

@@ -11,12 +11,18 @@
     "bench": "tools/bench.sh"
   },
   "devDependencies": {
+    "@alexanderolsen/libsamplerate-js": "2.1.2",
+    "@audio/resample-polyphase": "1.1.1",
     "@echogarden/speex-resampler-wasm": "0.3.0",
+    "@pipedog/resampler-wasm": "0.12.0",
     "@types/node": "^26.0.0",
     "alawmulaw": "6.0.0",
     "bloodsample": "workspace:*",
     "esbuild": "^0.28.0",
+    "speex-resampler": "3.0.1",
     "typescript": "^7.1.2",
+    "wasm-audio-resampler": "2.0.0",
+    "wave-resampler": "1.0.0",
     "workerd": "1.20261217.1"
   }
 }

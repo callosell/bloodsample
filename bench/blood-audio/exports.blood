@@ -1,0 +1,13 @@
+namespace blood_audio;
+
+@export("a_new")
+pub fn a_new(from: u32, to: u32) -> u64 {
+    match std.hot.try_box_new(audio.MonoResampler.new(from, to)) { .Ok(handle) => handle, .Err(_) => 0 }
+}
+
+@export("a_process")
+pub fn a_process(handle: u64, input: [f32], mut out: [f32]) -> u32 {
+    let .Some(r) = std.hot.try_box_take<audio.MonoResampler>(handle) else { return 0 }
+    let written = r.process(input, mut out).written.to_u32()
+    if std.hot.try_box_put(handle, move r) is .Some(_) { 0 } else { written }
+}
