@@ -1,9 +1,9 @@
 /// Speex's filters in 16-bit integers, eight taps in one instruction.
 ///
 /// A row holds each tap in 19 bits, which leaves an error far under one step of the output. The
-/// middle taps are too large for that: they keep the lower part there, and the upper part in 15
-/// bits after the row. Sixteen sums of 32 bits hold the lower parts, and whether they have room
-/// for any input is checked for each filter when its table is made.
+/// middle taps are too large for that: they keep the lower part there, and the upper part in 14
+/// bits after the row. Sums of 32 bits hold the lower parts, and whether they have room for any input
+/// is checked for each filter when its table is made.
 namespace bloodsample;
 
 /// How many taps have an upper part. Further from the middle a tap is at most `1 / (8 * PI)`.
@@ -27,10 +27,10 @@ pub fn Filter.quantize(f: Filter, table: [f32], mut out: [i16]) -> bool
             let tap = std.f64.floor(table[row * f.taps + j].to_f64() * 524288.0 + 0.5).to_i32()
             let upper = 0i32
             if j >= first && j < first + f.middle() {
-                upper = (tap + 8) >> 4
+                upper = (tap + 16) >> 5
                 out[row * width + f.taps + j - first] = upper.to_i16()
             }
-            let lower = tap - upper * 16
+            let lower = tap - upper * 32
             if lower < -32767 || lower > 32767 { return false }
             out[row * width + j] = lower.to_i16()
         }
@@ -39,147 +39,207 @@ pub fn Filter.quantize(f: Filter, table: [f32], mut out: [i16]) -> bool
     true
 }
 
-/// Whether full scale with the worst signs stays inside the sums that `lower` adds up. A sum of 32
+/// How many taps a sum takes before it is folded into the total.
+priv const FOLD: u64 = 32
+
+/// Whether full scale with the worst signs stays inside the sums that `block` adds up. A sum of 32
 /// bits has room for 65,535 times full scale.
 priv fn fits(row: [i16]) -> bool {
-    let sums: [u32; 16] = [0u32; 16]
-    let whole = row.len() / 32 * 32
+    let sums: [u32; 4] = [0u32; 4]
     for j in 0..row.len() {
-        let lane = if j < whole { j % 32 / 2 } else { j % 8 / 2 }
+        if j % FOLD == 0 { sums = [0u32; 4] }
+        let lane = j % 8 / 2
         sums[lane] += row[j].to_i32().abs().to_u32()
         if sums[lane] > 65535 { return false }
     }
     true
 }
 
-@inline(always)
-priv fn eight(x: [i16], h: simd<i16, 8>, j: u64) -> simd<i32, 4> {
-    std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, j), h)
+/// Fills `out` with what `work` makes ready, and returns how many samples that is.
+pub fn convert_integers(f: Filter, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64
+    requires table.len() == f.integers() && !table.is_empty() {
+    let n = c.ready(f, work.len(), out.len())
+    let x = work[c.start.to_u64()..]
+    // The phone rates have code of their own at quality 3 and 5, which Speex calls VoIP and desktop.
+    let done: u64 = if c.frac != 0 { 0 } else {
+        match (f.num, f.den, f.taps) {
+            (3, 1, 144) => phone(3, 1, 144, x, table, mut out, n)
+            (3, 1, 240) => phone(3, 1, 240, x, table, mut out, n)
+            (3, 2, 72) => phone(3, 2, 72, x, table, mut out, n)
+            (3, 2, 120) => phone(3, 2, 120, x, table, mut out, n)
+            (1, 2, 48) => phone(1, 2, 48, x, table, mut out, n)
+            (1, 2, 80) => phone(1, 2, 80, x, table, mut out, n)
+            (2, 3, 48) => phone(2, 3, 48, x, table, mut out, n)
+            (2, 3, 80) => phone(2, 3, 80, x, table, mut out, n)
+            _ => 0
+        }
+    }
+    if done < n { any(f, c, x[done / f.den.to_u64() * f.num.to_u64()..], table, mut out[done..n]) }
+    n
 }
 
-/// The sums of two outputs that have the same row, so that its taps are loaded once for both.
-/// `row` holds the lower parts and then the upper ones. The result has 29 bits.
+/// As many whole blocks of four groups as there are among `n` outputs. The compiler knows every
+/// length here, so it unrolls the loops, and from 24 to 8 kHz it loads the taps once for a frame.
 @inline(always) @overflow(wrap)
-priv fn sums(x: [i16], y: [i16], row: [i16], taps: u64) -> (simd<i32, 4>, simd<i32, 4>)
-    requires x.len() == taps && y.len() == taps && row.len() > taps {
-    let zero = std.simd.i32x4.splat(0)
-    let (a, b, c, d) = (zero, zero, zero, zero)
-    let (e, f, g, i) = (zero, zero, zero, zero)
+priv fn phone(m: u64, l: u64, taps: u64, work: [i16], table: [i16], mut out: [i16], n: u64) -> u64 {
+    let width = taps + 16
+    let blocks = n / (4 * l)
+    // From the first sample of a block to the last one of its last output.
+    let span = 3 * m + (l - 1) * m / l + taps
+    for b in 0..blocks {
+        let x = work[b * 4 * m..b * 4 * m + span]
+        let i: u64 = 0
+        while i < l {
+            let (at, phase) = (i * m / l, i * m % l)
+            let row = table[phase * width..phase * width + width]
+            // Whether the next output needs the same samples.
+            let twins = i + 1 < l && (i + 1) * m / l == at
+            if twins {
+                outputs(4, true, taps, x[at..], m, row, table[(phase + m) * width..(phase + m) * width + width], mut out, b * 4 * l + i, l)
+                i += 2
+            } else {
+                outputs(4, false, taps, x[at..], m, row, row, mut out, b * 4 * l + i, l)
+                i += 1
+            }
+        }
+    }
+    blocks * 4 * l
+}
+
+/// Fills `out`, whose first sample is at the start of `work`.
+///
+/// The outputs `k`, `k + den`, `k + 2 * den` and so on have the same row of taps. Four of them go
+/// side by side, and load it once. When the rate goes up, neighbours can need the same samples, and
+/// then two of them go side by side too.
+@inline(never) @overflow(wrap)
+priv fn any(f: Filter, c: Channel, work: [i16], table: [i16], mut out: [i16]) {
+    let l = f.den.to_u64()
+    let m = f.num.to_u64()
+    // Divided here, because the check for zero would keep it in the loop.
+    let (whole, rest) = (m / l, m % l)
+    let taps = f.taps
+    let width = taps + f.middle()
+    let (at, phase) = (0u64, c.frac.to_u64())
+    let n = out.len()
+    let k: u64 = 0
+    while k < n {
+        // Four groups of `den` outputs, or what is left.
+        let groups: u64 = if n - k > 3 * l { 4 } else if n - k > l { 2 } else { 1 }
+        let end = std.num.min(k + l, n)
+        let i = k
+        while i < end {
+            let twins = whole == 0 && phase + rest < l && i + 1 < end
+            let side: u64 = if twins { 2 } else { 1 }
+            let row = table[phase * width..phase * width + width]
+            let next = if twins { table[(phase + rest) * width..(phase + rest) * width + width] } else { row }
+            if i + side - 1 + (groups - 1) * l < n {
+                let x = work[at..]
+                match (groups, twins) {
+                    (4, true) => outputs(4, true, taps, x, m, row, next, mut out, i, l)
+                    (4, false) => outputs(4, false, taps, x, m, row, next, mut out, i, l)
+                    (2, true) => outputs(2, true, taps, x, m, row, next, mut out, i, l)
+                    (2, false) => outputs(2, false, taps, x, m, row, next, mut out, i, l)
+                    _ => {
+                        outputs(1, false, taps, x, m, row, row, mut out, i, l)
+                        if twins { outputs(1, false, taps, x, m, next, next, mut out, i + 1, l) }
+                    }
+                }
+            } else {
+                // The last group stops before this output.
+                for g in 0..groups {
+                    if i + g * l < n { outputs(1, false, taps, work[at + g * m..], m, row, row, mut out, i + g * l, l) }
+                    if twins && i + 1 + g * l < n { outputs(1, false, taps, work[at + g * m..], m, next, next, mut out, i + 1 + g * l, l) }
+                }
+            }
+            for _ in 0..side {
+                phase += rest
+                at += whole
+                if phase >= l {
+                    phase -= l
+                    at += 1
+                }
+            }
+            i += side
+        }
+        at += (groups - 1) * m
+        k += groups * l
+    }
+}
+
+/// Up to four outputs, `m` samples and `l` places apart, and from the taps in `next` those of their
+/// `twins`. A row holds the lower parts of the taps, and then the upper ones.
+@inline(always) @overflow(wrap)
+priv fn outputs(groups: u64, twins: bool, taps: u64, work: [i16], m: u64, row: [i16], next: [i16], mut out: [i16], i: u64, l: u64) {
+    // Each slice is as long as the loops go, so that the compiler checks its bounds once.
+    let p = work[0..taps]
+    let q = if groups > 1 { work[m..m + taps] } else { p }
+    let r = if groups > 2 { work[2 * m..2 * m + taps] } else { p }
+    let s = if groups > 2 { work[3 * m..3 * m + taps] } else { p }
+    let ours = row[0..taps]
+    let theirs = if twins { next[0..taps] } else { ours }
+    let none: [simd<i32, 4>; 8] = [std.simd.i32x4.splat(0); 8]
+    let totals = none
     let j: u64 = 0
-    while j + 32 <= taps {
-        let (u, v, w) = (x[j..j + 32], y[j..j + 32], row[j..j + 32])
-        let h = std.simd.i16x8.load_slice(w, 0)
-        a = a + eight(u, h, 0)
-        e = e + eight(v, h, 0)
-        h = std.simd.i16x8.load_slice(w, 8)
-        b = b + eight(u, h, 8)
-        f = f + eight(v, h, 8)
-        h = std.simd.i16x8.load_slice(w, 16)
-        c = c + eight(u, h, 16)
-        g = g + eight(v, h, 16)
-        h = std.simd.i16x8.load_slice(w, 24)
-        d = d + eight(u, h, 24)
-        i = i + eight(v, h, 24)
-        j += 32
+    while j + FOLD <= taps {
+        let sums = products(FOLD, groups, twins, none, p[j..j + FOLD], q[j..j + FOLD], r[j..j + FOLD], s[j..j + FOLD], ours[j..j + FOLD], theirs[j..j + FOLD])
+        for g in 0..8u64 { totals[g] = totals[g] + (sums[g] >> 5i32) }
+        j += FOLD
     }
-    while j + 8 <= taps {
-        let h = std.simd.i16x8.load_slice(row[j..j + 8], 0)
-        a = a + eight(x[j..j + 8], h, 0)
-        e = e + eight(y[j..j + 8], h, 0)
-        j += 8
+    if j < taps {
+        let sums = none
+        while j + 8 <= taps {
+            sums = products(8, groups, twins, sums, p[j..j + 8], q[j..j + 8], r[j..j + 8], s[j..j + 8], ours[j..j + 8], theirs[j..j + 8])
+            j += 8
+        }
+        for g in 0..8u64 { totals[g] = totals[g] + (sums[g] >> 5i32) }
     }
-    let first = (a >> 5i32) + (b >> 5i32) + (c >> 5i32) + (d >> 5i32)
-    let second = (e >> 5i32) + (f >> 5i32) + (g >> 5i32) + (i >> 5i32)
-    // The upper parts. Two taps are under 2, so each product has room.
+    // The products of the upper parts have 29 bits already.
     let middle = std.num.min(taps, 16)
     let from = (taps - middle) / 2
+    let (high, higher) = (row[taps..taps + middle], next[taps..taps + middle])
     j = 0
     while j + 8 <= middle {
-        let h = std.simd.i16x8.load_slice(row[taps + j..taps + j + 8], 0)
-        first = first + (eight(x[from + j..from + j + 8], h, 0) >> 1i32)
-        second = second + (eight(y[from + j..from + j + 8], h, 0) >> 1i32)
+        let o = from + j
+        totals = products(8, groups, twins, totals, p[o..o + 8], q[o..o + 8], r[o..o + 8], s[o..o + 8], high[j..j + 8], higher[j..j + 8])
         j += 8
     }
-    (first, second)
+    for g in 0..groups {
+        out[i + g * l] = to_sample(totals[g])
+        if twins { out[i + 1 + g * l] = to_sample(totals[4 + g]) }
+    }
+}
+
+/// Adds the products of the taps `t` with the samples of up to four outputs, and those of the taps `u`
+/// for their twins.
+@inline(always) @overflow(wrap)
+priv fn products(count: u64, groups: u64, twins: bool, sums: [simd<i32, 4>; 8], p: [i16], q: [i16], r: [i16], s: [i16], t: [i16], u: [i16]) -> [simd<i32, 4>; 8] {
+    let (a, b, c, d) = (sums[0], sums[1], sums[2], sums[3])
+    let (e, f, g, h) = (sums[4], sums[5], sums[6], sums[7])
+    for i in 0..count / 8 {
+        let ours = std.simd.i16x8.load_slice(t, i * 8)
+        let theirs = std.simd.i16x8.load_slice(u, i * 8)
+        let x = std.simd.i16x8.load_slice(p, i * 8)
+        a = a + std.simd.i16x8.madd(x, ours)
+        if twins { e = e + std.simd.i16x8.madd(x, theirs) }
+        if groups > 1 {
+            x = std.simd.i16x8.load_slice(q, i * 8)
+            b = b + std.simd.i16x8.madd(x, ours)
+            if twins { f = f + std.simd.i16x8.madd(x, theirs) }
+        }
+        if groups > 2 {
+            x = std.simd.i16x8.load_slice(r, i * 8)
+            c = c + std.simd.i16x8.madd(x, ours)
+            if twins { g = g + std.simd.i16x8.madd(x, theirs) }
+            x = std.simd.i16x8.load_slice(s, i * 8)
+            d = d + std.simd.i16x8.madd(x, ours)
+            if twins { h = h + std.simd.i16x8.madd(x, theirs) }
+        }
+    }
+    [a, b, c, d, e, f, g, h]
 }
 
 /// The whole sum has room for a gain of 4, and no filter has more than 3.1.
 @inline(always) @overflow(wrap)
 priv fn to_sample(sum: simd<i32, 4>) -> i16 {
     std.num.max(std.num.min((std.simd.i32x4.reduce_add(sum) + 8192) >> 14, 32767), -32768).to_i16()
-}
-
-/// Fills `out` with what `work` makes ready, and returns how many samples that is.
-///
-/// The phone rates have loops of their own at quality 3, 4 and 5, which the compiler unrolls. A long
-/// loop that is unrolled is faster for one output at a time, and all others are faster in pairs.
-pub fn convert_integers(f: Filter, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64
-    requires table.len() == f.integers() && !table.is_empty() {
-    match f.taps {
-        48 => in_pairs(f, 48, c, work, table, mut out)
-        64 => in_pairs(f, 64, c, work, table, mut out)
-        72 => in_pairs(f, 72, c, work, table, mut out)
-        80 => in_pairs(f, 80, c, work, table, mut out)
-        96 => in_pairs(f, 96, c, work, table, mut out)
-        120 => in_order(f, 120, c, work, table, mut out)
-        144 => in_order(f, 144, c, work, table, mut out)
-        192 => in_order(f, 192, c, work, table, mut out)
-        240 => in_order(f, 240, c, work, table, mut out)
-        _ => in_pairs(f, f.taps, c, work, table, mut out)
-    }
-}
-
-@inline(always) @overflow(wrap)
-priv fn in_order(f: Filter, taps: u64, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64 {
-    let l = f.den.to_u64()
-    // Divided here, because the check for zero would keep it in the loop.
-    let (whole, rest) = (f.num.to_u64() / l, f.num.to_u64() % l)
-    let width = taps + std.num.min(taps, 16)
-    let (at, phase) = (c.start.to_u64(), c.frac.to_u64())
-    let n = c.ready(f, work.len(), out.len())
-    for k in 0..n {
-        let x = work[at..at + taps]
-        let (sum, _) = sums(x, x, table[phase * width..phase * width + width], taps)
-        out[k] = to_sample(sum)
-        at += whole
-        phase += rest
-        if phase >= l {
-            phase -= l
-            at += 1
-        }
-    }
-    n
-}
-
-/// Goes through the outputs in groups of `den`, two groups at a time: the same place in both has
-/// the same row.
-@inline(always) @overflow(wrap)
-priv fn in_pairs(f: Filter, taps: u64, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64 {
-    let l = f.den.to_u64()
-    let m = f.num.to_u64()
-    let (whole, rest) = (m / l, m % l)
-    let width = taps + std.num.min(taps, 16)
-    let (at, phase) = (c.start.to_u64(), c.frac.to_u64())
-    let n = c.ready(f, work.len(), out.len())
-    let k: u64 = 0
-    while k < n {
-        for i in k..std.num.min(k + l, n) {
-            let row = table[phase * width..phase * width + width]
-            let x = work[at..at + taps]
-            let two = i + l < n
-            let y = if two { work[at + m..at + m + taps] } else { x }
-            let (first, second) = sums(x, y, row, taps)
-            out[i] = to_sample(first)
-            if two { out[i + l] = to_sample(second) }
-            at += whole
-            phase += rest
-            if phase >= l {
-                phase -= l
-                at += 1
-            }
-        }
-        at += m
-        k += 2 * l
-    }
-    n
 }
