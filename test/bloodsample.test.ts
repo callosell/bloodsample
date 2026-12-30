@@ -11,7 +11,7 @@ const blood = createBloodsample(module)
 const speex = await loadSpeex(compile(SPEEX))
 
 const PHONE = [[24000, 8000], [24000, 16000], [8000, 16000], [16000, 24000]] as const
-// The first three have a direct table at most qualities, and the others an interpolated one.
+// The first three have a direct table, and the others an interpolated one.
 const GENERAL = [
   [48000, 16000], [48000, 8000], [16000, 48000],
   [44100, 8000], [44100, 48000], [48000, 44100],
