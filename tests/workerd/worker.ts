@@ -6,7 +6,7 @@ import bloodWasm from 'bloodsample.wasm'
 import speexWasm from 'speex.wasm'
 import voiceFile from 'voice.wav'
 import { createBloodsample } from 'bloodsample'
-import { compare, run, samplesOfWav } from '../audio.ts'
+import { run, samplesOfWav } from '../audio.ts'
 import { loadSpeex } from '../speex.ts'
 
 export default {
@@ -20,9 +20,7 @@ export default {
     ] as const) {
       const ours = run(blood.resamplerInit(1, from, to, 5), x, 480, 1, 137)
       const theirs = run(speex(1, from, to, 5), x, 480, 1, 137)
-      assert.equal(ours.length, theirs.length)
-      const { largest } = compare(ours, theirs)
-      assert.ok(largest <= 1, `${from} to ${to}: ${largest}`)
+      assert.deepEqual(ours, theirs, `${from} to ${to}`)
     }
     assert.deepEqual(blood.encodeMulaw(x), Uint8Array.from(x, (s) => mulaw.encodeSample(s)))
     assert.deepEqual(blood.encodeAlaw(x), Uint8Array.from(x, (s) => alaw.encodeSample(s)))

@@ -13,8 +13,8 @@ pub enum Error {
 @derive(Copy, Eq, Show)
 pub struct Count { read: u64, written: u64 }
 
-/// One channel. Its history is in `integers` while it is `whole`, and else in `floats`.
-priv struct Voice { position: Channel, whole: bool, integers: Vec<i16>, floats: Vec<f32> }
+/// One channel, and the samples that it keeps.
+priv struct Voice { position: Channel, history: Vec<f32> }
 
 /// Nothing has to be destroyed: a resampler is freed like any other value.
 pub struct Resampler {
@@ -24,9 +24,7 @@ pub struct Resampler {
     priv out_stride: u64
     priv started: bool
     priv filter: Filter
-    priv floats: Vec<f32>
-    /// Empty when the filter has no integer table.
-    priv integers: Vec<i16>
+    priv table: Vec<f32>
     priv voices: Vec<Voice>
 }
 
@@ -48,20 +46,14 @@ pub fn Resampler.init_frac(channels: u64, num: u32, den: u32, in_rate: u32, out_
     if channels == 0 { fail .InvalidArg }
     let filter = choose(num, den, quality)?
     let voices: Vec<Voice> = []
-    for _ in 0..channels {
-        voices.push(Voice { position: Channel.NEW, whole: true, integers: Vec.filled(filter.taps - 1, 0), floats: [] })
-    }
-    let (floats, integers) = tables(filter)
-    Resampler { in_rate, out_rate, in_stride: 1, out_stride: 1, started: false, filter, floats, integers, voices }
+    for _ in 0..channels { voices.push(Voice { position: Channel.NEW, history: Vec.filled(filter.taps - 1, 0.0) }) }
+    Resampler { in_rate, out_rate, in_stride: 1, out_stride: 1, started: false, filter, table: table_of(filter), voices }
 }
 
-priv fn tables(f: Filter) -> (Vec<f32>, Vec<i16>) {
-    let floats: Vec<f32> = Vec.filled(f.rows() * f.taps, 0.0)
-    let spare: Vec<f32> = Vec.filled(f.spare(), 0.0)
-    f.design(mut floats, mut spare)
-    let integers: Vec<i16> = Vec.filled(f.integers(), 0)
-    if !integers.is_empty() && !f.quantize(floats, mut integers) { integers.clear() }
-    (floats, integers)
+priv fn table_of(f: Filter) -> Vec<f32> {
+    let table: Vec<f32> = Vec.filled(f.length(), 0.0)
+    f.design(mut table)
+    table
 }
 
 /// Resamples one channel. Stops when `input` is used up or `out` is full.
@@ -97,20 +89,9 @@ pub fn Resampler.process_interleaved_float(mut r: Resampler, input: [f32], mut o
 priv fn Resampler.run_int(mut r: Resampler, channel: u64, input: [i16], in_stride: u64, mut out: [i16], out_stride: u64) -> Count fails { Error } {
     if channel >= r.voices.len() { fail .InvalidArg }
     if input.is_empty() || out.is_empty() { return Count { read: 0, written: 0 } }
-    r.started = true
+    for i in 0..(input.len() - 1) / in_stride + 1 { r.voices[channel].history.push(input[i * in_stride].to_f32()) }
     let result: Vec<i16> = Vec.filled((out.len() - 1) / out_stride + 1, 0)
-    let count = if !r.integers.is_empty() && r.voices[channel].to_integers() {
-        let before = r.voices[channel].integers.len()
-        append(mut r.voices[channel].integers, input, in_stride)
-        let n = convert_integers(r.filter, r.voices[channel].position, r.voices[channel].integers, r.integers, mut result)
-        finish(mut r.voices[channel].position, r.filter, mut r.voices[channel].integers, before, n)
-    } else {
-        r.voices[channel].to_floats()
-        let before = r.voices[channel].floats.len()
-        for i in 0..(input.len() - 1) / in_stride + 1 { r.voices[channel].floats.push(input[i * in_stride].to_f32()) }
-        let n = convert_floats<i16>(r.filter, r.voices[channel].position, r.voices[channel].floats, r.floats, mut result)
-        finish(mut r.voices[channel].position, r.filter, mut r.voices[channel].floats, before, n)
-    }
+    let count = r.run<i16>(channel, (input.len() - 1) / in_stride + 1, mut result)
     for i in 0..count.written { out[i * out_stride] = result[i] }
     count
 }
@@ -118,44 +99,23 @@ priv fn Resampler.run_int(mut r: Resampler, channel: u64, input: [i16], in_strid
 priv fn Resampler.run_float(mut r: Resampler, channel: u64, input: [f32], in_stride: u64, mut out: [f32], out_stride: u64) -> Count fails { Error } {
     if channel >= r.voices.len() { fail .InvalidArg }
     if input.is_empty() || out.is_empty() { return Count { read: 0, written: 0 } }
-    r.started = true
-    r.voices[channel].to_floats()
-    let before = r.voices[channel].floats.len()
-    append(mut r.voices[channel].floats, input, in_stride)
+    for i in 0..(input.len() - 1) / in_stride + 1 { r.voices[channel].history.push(input[i * in_stride]) }
     let result: Vec<f32> = Vec.filled((out.len() - 1) / out_stride + 1, 0.0)
-    let n = convert_floats<f32>(r.filter, r.voices[channel].position, r.voices[channel].floats, r.floats, mut result)
-    for i in 0..n { out[i * out_stride] = result[i] }
-    finish(mut r.voices[channel].position, r.filter, mut r.voices[channel].floats, before, n)
+    let count = r.run<f32>(channel, (input.len() - 1) / in_stride + 1, mut result)
+    for i in 0..count.written { out[i * out_stride] = result[i] }
+    count
 }
 
-priv fn append<T: std.Copy>(mut work: Vec<T>, input: [T], stride: u64) {
-    for i in 0..(input.len() - 1) / stride + 1 { work.push(input[i * stride]) }
-}
-
-/// Leaves the next history in `work`, which had `before` samples when the new ones came.
-priv fn finish<T: std.Copy>(mut position: Channel, f: Filter, mut work: Vec<T>, before: u64, written: u64) -> Count {
-    let done = position.advance(f, work.len(), written)
-    let after = position.history(f)
-    work.copy_within(0, done, after)
-    work.truncate(after)
-    Count { read: std.num.max(done + after, before) - before, written }
-}
-
-priv fn Voice.to_floats(mut v: Voice) {
-    if !v.whole { return }
-    v.floats.clear()
-    for s in v.integers { v.floats.push(s.to_f32()) }
-    v.whole = false
-}
-
-/// `false`, and no change, when the history holds something that is no 16-bit sample.
-priv fn Voice.to_integers(mut v: Voice) -> bool {
-    if v.whole { return true }
-    for x in v.floats { if x.to_i16().to_f32() != x { return false } }
-    v.integers.clear()
-    for x in v.floats { v.integers.push(x.to_i16()) }
-    v.whole = true
-    true
+/// Works on the history with `fresh` new samples behind it, and leaves the next history.
+priv fn Resampler.run<S: Sample + std.Copy>(mut r: Resampler, channel: u64, fresh: u64, mut out: [S]) -> Count {
+    r.started = true
+    let length = r.voices[channel].history.len()
+    let written = convert<S>(r.filter, r.voices[channel].position, r.voices[channel].history, r.table, mut out)
+    let done = r.voices[channel].position.advance(r.filter, length, written)
+    let after = r.voices[channel].position.history(r.filter)
+    r.voices[channel].history.copy_within(0, done, after)
+    r.voices[channel].history.truncate(after)
+    Count { read: std.num.max(done + after + fresh, length) - length, written }
 }
 
 pub fn Resampler.set_rate(mut r: Resampler, in_rate: u32, out_rate: u32) fails { Error } {
@@ -184,19 +144,17 @@ priv fn Resampler.retune(mut r: Resampler, f: Filter) {
     if f.num == old.num && f.den == old.den && f.quality == old.quality { return }
     for i in 0..r.voices.len() {
         let by = r.voices[i].position.retune(old, f, r.started)
-        if r.voices[i].whole { shift(mut r.voices[i].integers, by, 0) } else { shift(mut r.voices[i].floats, by, 0.0) }
+        shift(mut r.voices[i].history, by)
     }
     r.filter = f
-    let (floats, integers) = tables(f)
-    r.floats = floats
-    r.integers = integers
+    r.table = table_of(f)
 }
 
 /// Adds zeros at the front, or drops samples there if `by` is negative.
-priv fn shift<T: std.Copy>(mut v: Vec<T>, by: i64, zero: T) {
-    let next: Vec<T> = Vec.filled(std.num.max(by, 0).to_u64(), zero)
-    for i in std.num.max(-by, 0).to_u64()..v.len() { next.push(v[i].clone()) }
-    v = next
+priv fn shift(mut history: Vec<f32>, by: i64) {
+    let next: Vec<f32> = Vec.filled(std.num.max(by, 0).to_u64(), 0.0)
+    for i in std.num.max(-by, 0).to_u64()..history.len() { next.push(history[i]) }
+    history = next
 }
 
 /// The strides are for `process_int` and `process_float`: 2 takes or fills every other place.
@@ -225,6 +183,6 @@ pub fn Resampler.skip_zeros(mut r: Resampler) {
 /// Forgets the sound, to start another stream.
 pub fn Resampler.reset_mem(mut r: Resampler) {
     for i in 0..r.voices.len() {
-        r.voices[i] = Voice { position: Channel.NEW, whole: true, integers: Vec.filled(r.filter.taps - 1, 0), floats: [] }
+        r.voices[i] = Voice { position: Channel.NEW, history: Vec.filled(r.filter.taps - 1, 0.0) }
     }
 }

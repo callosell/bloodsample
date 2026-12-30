@@ -1,0 +1,324 @@
+/// Speex's four inner products, with every multiplication and addition in Speex's order. Floats give
+/// another last bit in another order, and this way each output is the same number as Speex's.
+///
+/// Speex adds up one output in one chain, where each addition waits for the one before. Here eight
+/// outputs go side by side, each in its own chain. They keep the processor busy, they share their
+/// loads, and none of them changes.
+namespace bloodsample;
+
+/// A sample that comes out.
+pub trait Sample { fn from_float(x: f32) -> Self }
+
+impl Sample for f32 { @inline(always) fn from_float(x: f32) -> f32 { x } }
+
+/// The cast clips: in Blood a float too large for an integer gives the largest integer.
+impl Sample for i16 { @inline(always) fn from_float(x: f32) -> i16 { std.f64.floor(x.to_f64() + 0.5).to_i16() } }
+
+/// How many outputs go side by side.
+priv const SIDE: u64 = 8
+
+pub fn to_floats(x: [i16], mut out: [f32]) requires out.len() >= x.len() {
+    let i: u64 = 0
+    while i + 8 <= x.len() {
+        let wide = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x, i))
+        std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(wide), mut out, i)
+        i += 8
+    }
+    while i < x.len() {
+        out[i] = x[i].to_f32()
+        i += 1
+    }
+}
+
+/// `_mm_movehl_ps` and `_mm_add_ss`.
+@inline(always)
+priv fn total(s: simd<f32, 4>) -> f32 {
+    (std.simd.f32x4.lane(s, 0) + std.simd.f32x4.lane(s, 2)) + (std.simd.f32x4.lane(s, 1) + std.simd.f32x4.lane(s, 3))
+}
+
+/// The first or the second pair of lanes in 64 bits.
+@inline(always)
+priv fn pair(v: simd<f32, 4>, at: u64) -> simd<f64, 2> {
+    std.simd.f64x2.from_array([std.simd.f32x4.lane(v, at).to_f64(), std.simd.f32x4.lane(v, at + 1).to_f64()])
+}
+
+/// Fills `out` with what `work` makes ready, and returns how many samples that is.
+pub fn convert<S: Sample + std.Copy>(f: Filter, c: Channel, work: [f32], table: [f32], mut out: [S]) -> u64
+    requires table.len() == f.length() {
+    if f.direct {
+        if f.quality > 8 { direct<S>(f, true, c, work, table, mut out) } else { direct<S>(f, false, c, work, table, mut out) }
+    } else {
+        if f.quality > 8 { interpolated<S>(f, true, c, work, table, mut out) } else { interpolated<S>(f, false, c, work, table, mut out) }
+    }
+}
+
+/// The outputs `k`, `k + den`, `k + 2 * den` and so on have the same row of taps, which is loaded
+/// once for all of them.
+@inline(always) @overflow(wrap)
+priv fn direct<S: Sample + std.Copy>(f: Filter, wide: bool, c: Channel, work: [f32], table: [f32], mut out: [S]) -> u64 {
+    let l = f.den.to_u64()
+    let m = f.num.to_u64()
+    // Divided here, because the check for zero would keep it in the loop.
+    let (whole, rest) = (m / l, m % l)
+    let (taps, margin, width) = (f.taps, f.margin(), f.row())
+    let (at, phase) = (c.start.to_u64(), c.frac.to_u64())
+    let n = c.ready(f, work.len(), out.len())
+    let k: u64 = 0
+    while k < n {
+        for i in k..std.num.min(k + l, n) {
+            let row = table[phase * width..phase * width + width]
+            let s: [Sum; 8] = [Sum.zero(); 8]
+            if i + 7 * l < n {
+                s = eight(wide, work[at..at + 7 * m + taps], m, row, margin)
+            } else {
+                for g in 0..SIDE { if i + g * l < n { s[g] = one(wide, work[at + g * m..at + g * m + taps], row[margin..margin + taps]) } }
+            }
+            for g in 0..SIDE { if i + g * l < n { out[i + g * l] = Sample.from_float<S>(s[g].total(wide)) } }
+            at += whole
+            phase += rest
+            if phase >= l {
+                phase -= l
+                at += 1
+            }
+        }
+        at += (SIDE - 1) * m
+        k += SIDE * l
+    }
+    n
+}
+
+/// Four sums of 32 bits in `four`, or two of 64 bits in `two`. Speex uses 64 bits at quality 9 and 10.
+@derive(Copy)
+priv struct Sum { four: simd<f32, 4>, two: simd<f64, 2>, more: simd<f64, 2> }
+
+@inline(always)
+priv fn Sum.zero() -> Sum { Sum { four: std.simd.f32x4.splat(0.0), two: std.simd.f64x2.splat(0.0), more: std.simd.f64x2.splat(0.0) } }
+
+@inline(always)
+priv fn Sum.add(s: Sum, wide: bool, t: simd<f32, 4>) -> Sum {
+    if wide { Sum { four: s.four, two: s.two + pair(t, 0) + pair(t, 2), more: s.more } } else { Sum { four: s.four + t, two: s.two, more: s.more } }
+}
+
+@inline(always)
+priv fn Sum.total(s: Sum, wide: bool) -> f32 {
+    if wide { (std.simd.f64x2.lane(s.two, 0) + std.simd.f64x2.lane(s.two, 1)).to_f32() } else { total(s.four) }
+}
+
+@inline(always) @overflow(wrap)
+priv fn load(x: [f32], j: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(x[j..j + 4], 0) }
+
+@inline(always) @overflow(wrap)
+priv fn one(wide: bool, x: [f32], h: [f32]) -> Sum requires x.len() == h.len() {
+    let s = Sum.zero()
+    let j: u64 = 0
+    while j + 4 <= x.len() {
+        s = s.add(wide, load(x, j) * load(h, j))
+        j += 4
+    }
+    s
+}
+
+/// Eight outputs, each `m` samples after the one before. The fifth is `4 * m` samples after the
+/// first, which is a whole number of vectors, so the two can share their samples: at the same time
+/// the fifth is `m` vectors behind in the row of taps. Likewise the sixth and the second, and so on.
+@inline(always) @overflow(wrap)
+priv fn eight(wide: bool, x: [f32], m: u64, row: [f32], margin: u64) -> [Sum; 8] {
+    let n = x.len() - 3 * m
+    let (p, q, r, s) = (x[0..n], x[m..m + n], x[2 * m..2 * m + n], x[3 * m..3 * m + n])
+    let early = row[margin..margin + n]
+    let late = row[margin - 4 * m..margin - 4 * m + n]
+    let zero = Sum.zero()
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let (e, f, g, h) = (zero, zero, zero, zero)
+    let j: u64 = 0
+    while j + 4 <= n {
+        let (y, z) = (load(early, j), load(late, j))
+        let v = load(p, j)
+        a = a.add(wide, v * y)
+        e = e.add(wide, v * z)
+        v = load(q, j)
+        b = b.add(wide, v * y)
+        f = f.add(wide, v * z)
+        v = load(r, j)
+        c = c.add(wide, v * y)
+        g = g.add(wide, v * z)
+        v = load(s, j)
+        d = d.add(wide, v * y)
+        h = h.add(wide, v * z)
+        j += 4
+    }
+    [a, b, c, d, e, f, g, h]
+}
+
+/// Where the next output of an interpolated filter is: its first sample, its phase, and the row of
+/// the table with what is left over from it. Counted on from output to output, without a division.
+@derive(Copy)
+priv struct Place { at: u64, phase: u64, step: u64, over: u64 }
+
+@inline(always) @overflow(wrap)
+pub fn Place.first(c: Channel, f: Filter) -> Place {
+    let phase = c.frac.to_u64()
+    let l = f.den.to_u64()
+    Place { at: c.start.to_u64(), phase, step: phase * f.oversample / l, over: phase * f.oversample % l }
+}
+
+/// Goes on by `whole` samples and `rest / l`. In the table that is `steps` rows and `more / l`.
+@inline(always) @overflow(wrap)
+priv fn Place.next(p: Place, l: u64, oversample: u64, whole: u64, rest: u64, steps: u64, more: u64) -> Place {
+    let next = Place { at: p.at + whole, phase: p.phase + rest, step: p.step + steps, over: p.over + more }
+    if next.over >= l {
+        next.over -= l
+        next.step += 1
+    }
+    if next.phase >= l {
+        next.phase -= l
+        next.step -= oversample
+        next.at += 1
+    }
+    next
+}
+
+/// Speex's `cubic_coef`: the weights of the four sums. Speex: "MMSE-optimal on a sinc".
+@inline(always)
+pub fn Place.cubic(p: Place, den: f32) -> [f32; 4] {
+    let t = p.over.to_f32() / den
+    let a = -0.16667 * t + 0.16667 * t * t * t
+    let b = t + 0.5 * t * t - 0.5 * t * t * t
+    let d = -0.33333 * t + 0.5 * t * t - 0.16667 * t * t * t
+    let c = (1.0 - a.to_f64() - b.to_f64() - d.to_f64()).to_f32()
+    [a, b, c, d]
+}
+
+/// Outputs one after the other need nearly the same samples, and each sample is loaded once for all
+/// of them. With two groups of `den` outputs or more, four outputs go side by side with the same
+/// four of the next group, which have the same rows of the table. Otherwise eight in a row do.
+@inline(always) @overflow(wrap)
+priv fn interpolated<S: Sample + std.Copy>(f: Filter, wide: bool, c: Channel, work: [f32], table: [f32], mut out: [S]) -> u64 {
+    let l = f.den.to_u64()
+    let m = f.num.to_u64()
+    let (whole, rest) = (m / l, m % l)
+    let (steps, more) = (rest * f.oversample / l, rest * f.oversample % l)
+    let (taps, width) = (f.taps, f.row())
+    let den = f.den.to_f32()
+    let n = c.ready(f, work.len(), out.len())
+    let twice = n >= 2 * l
+    let side: u64 = if twice { 4 } else { 8 }
+    let start: [u64; 8] = [0; 8]
+    let row: [u64; 8] = [0; 8]
+    let weights: [[f32; 4]; 8] = [[0.0; 4]; 8]
+    let place = Place.first(c, f)
+    let k: u64 = 0
+    while k < n {
+        let end = if twice { std.num.min(k + l, n) } else { n }
+        let i = k
+        while i < end {
+            let count = std.num.min(side, end - i)
+            for g in 0..side {
+                // Where there is no output left, the last one is made again.
+                if g >= count {
+                    start[g] = start[count - 1]
+                    row[g] = row[count - 1]
+                    continue
+                }
+                start[g] = place.at
+                row[g] = place.step * width + (f.margin() - (place.at - start[0])) * 4
+                weights[g] = place.cubic(den)
+                place = place.next(l, f.oversample, whole, rest, steps, more)
+            }
+            let (first, last) = (start[0], start[side - 1] + taps)
+            if twice {
+                let x = work[first..last]
+                let y = if i + l < n { work[first + m..std.num.min(last + m, work.len())] } else { x }
+                let s = four_twice(wide, x, y, table, row)
+                for g in 0..count {
+                    out[i + g] = Sample.from_float<S>(s[g].blend(wide, weights[g]))
+                    if i + l + g < n { out[i + l + g] = Sample.from_float<S>(s[4 + g].blend(wide, weights[g])) }
+                }
+            } else {
+                let s = eight_in_a_row(wide, work[first..last], table, row)
+                for g in 0..count { out[i + g] = Sample.from_float<S>(s[g].blend(wide, weights[g])) }
+            }
+            i += count
+        }
+        if twice { place.at += m }
+        k = if twice { k + 2 * l } else { n }
+    }
+    n
+}
+
+/// Here Speex keeps the four sums in 64 bits, two in `two` and two in `more`.
+@inline(always)
+priv fn Sum.add_four(s: Sum, wide: bool, t: simd<f32, 4>) -> Sum {
+    if wide { Sum { four: s.four, two: s.two + pair(t, 0), more: s.more + pair(t, 2) } } else { Sum { four: s.four + t, two: s.two, more: s.more } }
+}
+
+@inline(always)
+priv fn Sum.blend(s: Sum, wide: bool, weights: [f32; 4]) -> f32 {
+    let w = std.simd.f32x4.from_array(weights)
+    if !wide { return total(w * s.four) }
+    let sum = pair(w, 0) * s.two + pair(w, 2) * s.more
+    (std.simd.f64x2.lane(sum, 0) + std.simd.f64x2.lane(sum, 1)).to_f32()
+}
+
+@inline(always) @overflow(wrap)
+priv fn eight_in_a_row(wide: bool, x: [f32], table: [f32], row: [u64; 8]) -> [Sum; 8] {
+    let n = x.len() * 4
+    let (t0, t1, t2, t3) = (table[row[0]..row[0] + n], table[row[1]..row[1] + n], table[row[2]..row[2] + n], table[row[3]..row[3] + n])
+    let (t4, t5, t6, t7) = (table[row[4]..row[4] + n], table[row[5]..row[5] + n], table[row[6]..row[6] + n], table[row[7]..row[7] + n])
+    let zero = Sum.zero()
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let (e, f, g, h) = (zero, zero, zero, zero)
+    let j: u64 = 0
+    while j + 4 <= n {
+        let v = std.simd.f32x4.splat(x[j / 4])
+        a = a.add_four(wide, v * load(t0, j))
+        b = b.add_four(wide, v * load(t1, j))
+        c = c.add_four(wide, v * load(t2, j))
+        d = d.add_four(wide, v * load(t3, j))
+        e = e.add_four(wide, v * load(t4, j))
+        f = f.add_four(wide, v * load(t5, j))
+        g = g.add_four(wide, v * load(t6, j))
+        h = h.add_four(wide, v * load(t7, j))
+        j += 4
+    }
+    [a, b, c, d, e, f, g, h]
+}
+
+/// Four rows of the table with two stretches of samples. The second can be shorter, when its last
+/// outputs are not ready.
+@inline(always) @overflow(wrap)
+priv fn four_twice(wide: bool, x: [f32], y: [f32], table: [f32], row: [u64; 8]) -> [Sum; 8] requires y.len() <= x.len() {
+    let n = y.len() * 4
+    let whole = x.len() * 4
+    let (t0, t1, t2, t3) = (table[row[0]..row[0] + whole], table[row[1]..row[1] + whole], table[row[2]..row[2] + whole], table[row[3]..row[3] + whole])
+    let zero = Sum.zero()
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let (e, f, g, h) = (zero, zero, zero, zero)
+    let j: u64 = 0
+    while j + 4 <= n {
+        let v = std.simd.f32x4.splat(x[j / 4])
+        let w = std.simd.f32x4.splat(y[j / 4])
+        let t = load(t0, j)
+        a = a.add_four(wide, v * t)
+        e = e.add_four(wide, w * t)
+        t = load(t1, j)
+        b = b.add_four(wide, v * t)
+        f = f.add_four(wide, w * t)
+        t = load(t2, j)
+        c = c.add_four(wide, v * t)
+        g = g.add_four(wide, w * t)
+        t = load(t3, j)
+        d = d.add_four(wide, v * t)
+        h = h.add_four(wide, w * t)
+        j += 4
+    }
+    while j + 4 <= whole {
+        let v = std.simd.f32x4.splat(x[j / 4])
+        a = a.add_four(wide, v * load(t0, j))
+        b = b.add_four(wide, v * load(t1, j))
+        c = c.add_four(wide, v * load(t2, j))
+        d = d.add_four(wide, v * load(t3, j))
+        j += 4
+    }
+    [a, b, c, d, e, f, g, h]
+}

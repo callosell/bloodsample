@@ -85,11 +85,14 @@ priv const UP: [f32; 11] = [0.860, 0.880, 0.910, 0.917, 0.940, 0.940, 0.945, 0.9
 /// What Speex's `update_filter` decides for a ratio and a quality.
 ///
 /// A `direct` filter has one row of taps for each of the `den` phases of the output. For the others
-/// Speex has a table of `oversample` phases, and three more rows for the ends of a cubic. It goes
-/// through four rows for each output and blends the sums. The blend of a phase is always the same,
-/// so unless there are too many phases it is made here once, and the filter has a `full` table too.
+/// Speex has `oversample` steps between two input samples, and a cubic through four of them. Here
+/// they have one row for each step, with the four numbers for each tap next to each other. The
+/// numbers are Speex's, in the order in which they are used.
+///
+/// Each row has zeros before and after its taps. Outputs that go side by side can then run over the
+/// same samples: a product with zero leaves a sum as it was, to the last bit.
 @derive(Copy)
-pub struct Filter { num: u32, den: u32, quality: u32, taps: u64, oversample: u64, direct: bool, full: bool, cutoff: f32 }
+pub struct Filter { num: u32, den: u32, quality: u32, taps: u64, oversample: u64, direct: bool, cutoff: f32 }
 
 /// The rates must be reduced already. `.None` for a rate of zero, a quality over 10, or a table of
 /// more than 2^28 taps.
@@ -110,17 +113,21 @@ pub fn Filter.choose(num: u32, den: u32, quality: u32) -> Option<Filter> {
         oversample = std.num.max(oversample, 1)
     }
     let direct = taps * d <= taps * oversample + 8
-    let full = direct || taps * d <= 131_072
-    let f = Filter { num, den, quality, taps, oversample, direct, full, cutoff }
-    if f.rows() * taps > 0x0fff_ffff { return .None }
+    let f = Filter { num, den, quality, taps, oversample, direct, cutoff }
+    if f.length() > 0x0fff_ffff { return .None }
     .Some(f)
 }
 
-/// The rows of the table that the float method uses.
-pub fn Filter.rows(f: Filter) -> u64 { if f.full { f.den.to_u64() } else { f.oversample + 3 } }
+/// How many taps of zero a row has at each end.
+pub fn Filter.margin(f: Filter) -> u64 {
+    if f.direct { 4 * f.num.to_u64() } else { 7 * f.num.to_u64() / f.den.to_u64() + 1 }
+}
 
-/// How much room `design` needs beside the table, to blend from.
-pub fn Filter.spare(f: Filter) -> u64 { if f.full && !f.direct { (f.oversample + 3) * f.taps } else { 0 } }
+/// The length of a row, with its zeros.
+pub fn Filter.row(f: Filter) -> u64 { (f.taps + 2 * f.margin()) * if f.direct { 1 } else { 4 } }
+
+/// The length of the table.
+pub fn Filter.length(f: Filter) -> u64 { f.row() * if f.direct { f.den.to_u64() } else { f.oversample } }
 
 /// How far the output is behind the input, in input samples.
 pub fn Filter.input_latency(f: Filter) -> u64 { f.taps / 2 }
@@ -156,54 +163,27 @@ priv fn sinc(cutoff: f32, x: f32, taps: u64, table: [f64]) -> f32 {
     (cutoff.to_f64() * std.f64.sin(y) / y * window((2.0 * size / taps.to_f64()).to_f32(), table)).to_f32()
 }
 
-/// Fills `out` with `rows * taps` coefficients.
-pub fn Filter.design(f: Filter, mut out: [f32], mut spare: [f32])
-    requires out.len() == f.rows() * f.taps && spare.len() == f.spare() {
+/// Fills the table.
+pub fn Filter.design(f: Filter, mut out: [f32]) requires out.len() == f.length() {
+    for i in 0..out.len() { out[i] = 0.0 }
     let table: [f64] = if f.quality > 8 { KAISER12 } else if f.quality > 4 { KAISER10 } else if f.quality > 2 { KAISER8 } else { KAISER6 }
-    if f.direct { f.direct_table(table, mut out); return }
-    if !f.full { f.oversampled_table(table, mut out); return }
-    f.oversampled_table(table, mut spare)
-    for phase in 0..f.den.to_u64() {
-        let (row, w) = f.blend_at(phase)
-        for j in 0..f.taps {
-            let at = row * f.taps + j
-            out[phase * f.taps + j] = w[3] * spare[at] + w[2] * spare[at + f.taps]
-                + w[1] * spare[at + 2 * f.taps] + w[0] * spare[at + 3 * f.taps]
-        }
-    }
-}
-
-priv fn Filter.direct_table(f: Filter, table: [f64], mut out: [f32]) {
     let half = (f.taps / 2).to_i64()
-    for row in 0..f.den.to_u64() {
-        for j in 0..f.taps {
-            let x = (j.to_i64() - half + 1).to_f32() - row.to_f32() / f.den.to_f32()
-            out[row * f.taps + j] = sinc(f.cutoff, x, f.taps, table)
+    if f.direct {
+        for row in 0..f.den.to_u64() {
+            for j in 0..f.taps {
+                let x = (j.to_i64() - half + 1).to_f32() - row.to_f32() / f.den.to_f32()
+                out[row * f.row() + f.margin() + j] = sinc(f.cutoff, x, f.taps, table)
+            }
+        }
+    } else {
+        for step in 0..f.oversample {
+            for j in 0..f.taps {
+                for i in 0..4u64 {
+                    // Speex's index is `4 + (j + 1) * oversample - step - 2 + i`, of a table from -4 on.
+                    let at = ((j + 1) * f.oversample + i).to_i64() - step.to_i64() - 2
+                    out[step * f.row() + (f.margin() + j) * 4 + i] = sinc(f.cutoff, at.to_f32() / f.oversample.to_f32() - half.to_f32(), f.taps, table)
+                }
+            }
         }
     }
-}
-
-priv fn Filter.oversampled_table(f: Filter, table: [f64], mut out: [f32]) {
-    let half = (f.taps / 2).to_i64()
-    let step = f.oversample.to_i64()
-    for row in 0..f.oversample + 3 {
-        for j in 0..f.taps {
-            let x = ((j.to_i64() + 1) * step - row.to_i64() + 1).to_f32() / f.oversample.to_f32() - half.to_f32()
-            out[row * f.taps + j] = sinc(f.cutoff, x, f.taps, table)
-        }
-    }
-}
-
-/// The first of the four oversampled rows for a phase of the output, and Speex's `cubic_coef`: the
-/// weights of the fourth row to the first. Speex: "MMSE-optimal on a sinc".
-@inline @overflow(wrap)
-pub fn Filter.blend_at(f: Filter, phase: u64) -> (u64, [f32; 4]) {
-    let l = f.den.to_u64()
-    let row = phase * f.oversample / l
-    let t = (phase * f.oversample - row * l).to_f32() / f.den.to_f32()
-    let a = -0.16667 * t + 0.16667 * t * t * t
-    let b = t + 0.5 * t * t - 0.5 * t * t * t
-    let d = -0.33333 * t + 0.5 * t * t - 0.16667 * t * t * t
-    let c = (1.0 - a.to_f64() - b.to_f64() - d.to_f64()).to_f32()
-    (row, [a, b, c, d])
 }

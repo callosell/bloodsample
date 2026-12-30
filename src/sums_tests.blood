@@ -1,0 +1,77 @@
+namespace bloodsample;
+
+/// Speex's own loops, one output at a time, to check the fast ones against.
+@overflow(wrap)
+priv fn one_by_one(f: Filter, c: Channel, work: [f32], table: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let (l, m) = (f.den.to_u64(), f.num.to_u64())
+    for k in 0..c.ready(f, work.len(), std.u64.MAX) {
+        let place = c.frac.to_u64() + k * m
+        let x = work[c.start.to_u64() + place / l..]
+        let phase = place % l
+        let sums: [f64; 4] = [0.0; 4]
+        let step = if f.direct { 0 } else { phase * f.oversample / l }
+        let from = f.margin() * if f.direct { 1 } else { 4 } + f.row() * if f.direct { phase } else { step }
+        for j in 0..f.taps {
+            // A direct filter adds four samples at a time, and the others one sample four times.
+            for i in 0..4u64 {
+                if f.direct && j % 4 != i { continue }
+                let product = x[j] * table[from + if f.direct { j } else { j * 4 + i }]
+                // In 64 bits a direct filter has two sums, and else there are four.
+                if f.quality > 8 { sums[if f.direct { i % 2 } else { i }] += product.to_f64() } else { sums[i] = (sums[i].to_f32() + product).to_f64() }
+            }
+        }
+        if f.direct {
+            if f.quality > 8 { out.push((sums[0] + sums[1]).to_f32()) } else {
+                out.push((sums[0].to_f32() + sums[2].to_f32()) + (sums[1].to_f32() + sums[3].to_f32()))
+            }
+        } else {
+            let w = Place.cubic(Place.first(Channel { start: 0, frac: phase.to_u32(), magic: 0 }, f), f.den.to_f32())
+            let s: [f64; 4] = [0.0; 4]
+            for i in 0..4u64 { s[i] = if f.quality > 8 { w[i].to_f64() * sums[i] } else { (w[i] * sums[i].to_f32()).to_f64() } }
+            if f.quality > 8 { out.push(((s[0] + s[2]) + (s[1] + s[3])).to_f32()) } else {
+                out.push((s[0].to_f32() + s[2].to_f32()) + (s[1].to_f32() + s[3].to_f32()))
+            }
+        }
+    }
+    out
+}
+
+/// Loud, with sound at every frequency, the same each time.
+priv fn loud(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let x: u32 = 0x2545_f491
+    for _ in 0..n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 17)
+        x = x ^ (x << 5)
+        v.push((x >> 16).to_i16().to_f32())
+    }
+    v
+}
+
+test "outputs side by side are the same numbers as one by one" {
+    for quality in [0u32, 3, 5, 8, 10] {
+        for (num, den) in [(3u32, 1u32), (3, 2), (1, 2), (2, 3), (1, 1), (6, 1), (441, 80), (147, 160), (160, 147), (5, 2)] {
+            let .Some(f) = Filter.choose(num, den, quality) else { assert false; return }
+            let table: Vec<f32> = Vec.filled(f.length(), 0.0)
+            f.design(mut table)
+            // From nothing to several groups of outputs, and not from the first phase.
+            for extra in [0u64, 1, 7, 40, 700] {
+                let c = Channel { start: 1, frac: den / 2, magic: 0 }
+                let work = loud(f.taps + extra)
+                let expected = one_by_one(f, c, work, table)
+                let out: Vec<f32> = Vec.filled(expected.len() + 1, 0.0)
+                assert convert<f32>(f, c, work, table, mut out) == expected.len()
+                for i in 0..expected.len() { assert out[i] == expected[i] }
+            }
+        }
+    }
+}
+
+test "a sample that is too loud for 16 bits clips" {
+    assert Sample.from_float<i16>(70_000.0) == 32767
+    assert Sample.from_float<i16>(-70_000.0) == -32768
+    assert Sample.from_float<i16>(32767.4) == 32767
+    assert Sample.from_float<i16>(-0.5) == 0
+}

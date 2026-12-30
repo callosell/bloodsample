@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createBloodsample } from 'bloodsample'
-import { BLOOD, compare, compile, noise, run, SPEEX } from './audio.ts'
+import { BLOOD, compile, noise, run, SPEEX } from './audio.ts'
 import { loadSpeex } from './speex.ts'
 
 const module = compile(BLOOD)
@@ -61,7 +61,8 @@ test('300 random sequences of calls give what Speex gives', () => {
         const a = go(ours)
         const b = go(theirs)
         assert.deepEqual(a.count, b.count, log.join(', '))
-        assert.ok(compare(a.output, b.output).largest <= (floats ? 0.05 : 1), `${compare(a.output, b.output).largest}: ${log.join(', ')}`)
+        const wrong = a.output.findIndex((s, i) => s !== b.output[i])
+        assert.equal(wrong, -1, `sample ${wrong} is ${a.output[wrong]}, and ${b.output[wrong]} in Speex: ${log.join(', ')}`)
       } else if (kind === 7) {
         const [a, b] = [rate(), rate()]
         both(`setRate(${a}, ${b})`, (s) => s.setRate(a, b))
@@ -104,7 +105,7 @@ test('a full output stops the stream, and the rest of the input goes on from the
     assert.deepEqual(ours, Array.from(whole.subarray(0, ours.length)), `${from} to ${to}`)
     assert.ok(whole.length - ours.length <= Math.ceil(to / from), `${from} to ${to}: ${whole.length - ours.length} missing`)
     const theirs = pieces(speex(1, from, to, 5), 97)
-    assert.ok(compare(whole.subarray(0, theirs.length), theirs).largest <= 1, `${from} to ${to}`)
+    assert.deepEqual(theirs, Array.from(whole.subarray(0, theirs.length)), `${from} to ${to}`)
   }
 })
 
