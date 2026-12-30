@@ -54,6 +54,7 @@ test "interleaved channels sound like channels of their own" {
     }
 }
 
+/// Integers after floats go on in floats, until the history holds whole samples again.
 test "floats and integers can take turns in one stream" {
     let x = noise(960)
     let floats: Vec<f32> = []

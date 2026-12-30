@@ -9,35 +9,63 @@ pub fn b_taps(num: u32, den: u32, quality: u32) -> u32 {
     f.taps.to_u32()
 }
 
-/// The number of floats in its table.
-@export("b_length")
-pub fn b_length(num: u32, den: u32, quality: u32) -> u32 {
+/// The lengths of the two tables.
+@export("b_floats_length")
+pub fn b_floats_length(num: u32, den: u32, quality: u32) -> u32 {
     let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
-    f.length().to_u32()
+    (f.rows() * f.taps).to_u32()
+}
+@export("b_integers_length")
+pub fn b_integers_length(num: u32, den: u32, quality: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    f.integers().to_u32()
+}
+
+/// How many floats `b_design` needs beside the table.
+@export("b_spare_length")
+pub fn b_spare_length(num: u32, den: u32, quality: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    f.spare().to_u32()
 }
 
 @export("b_design")
-pub fn b_design(num: u32, den: u32, quality: u32, mut table: [f32]) -> bool {
+pub fn b_design(num: u32, den: u32, quality: u32, mut floats: [f32], mut spare: [f32]) -> bool {
     let .Some(f) = Filter.choose(num, den, quality) else { return false }
-    if table.len() != f.length() { return false }
-    f.design(mut table)
+    if floats.len() != f.rows() * f.taps || spare.len() != f.spare() { return false }
+    f.design(mut floats, mut spare)
     true
 }
 
-/// These two return how many samples came out. The front of `work` is done with up to `done`.
-@export("b_to_float")
-pub fn b_to_float(num: u32, den: u32, quality: u32, mut c: Channel, work: [f32], table: [f32], mut out: [f32], mut done: u32) -> u32 {
+/// `false` when the filter has no integer table.
+@export("b_quantize")
+pub fn b_quantize(num: u32, den: u32, quality: u32, floats: [f32], mut integers: [i16]) -> bool {
+    let .Some(f) = Filter.choose(num, den, quality) else { return false }
+    if integers.is_empty() || floats.len() != f.rows() * f.taps || integers.len() != f.integers() { return false }
+    f.quantize(floats, mut integers)
+}
+
+/// These three return how many samples came out. The front of `work` is done with up to `done`.
+@export("b_integers")
+pub fn b_integers(num: u32, den: u32, quality: u32, mut c: Channel, work: [i16], table: [i16], mut out: [i16], mut done: u32) -> u32 {
     let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
-    if table.len() != f.length() || work.len() < f.taps { return 0 }
-    let n = convert<f32>(f, c, work, table, mut out)
+    if table.is_empty() || table.len() != f.integers() || work.len() < f.taps { return 0 }
+    let n = convert_integers(f, c, work, table, mut out)
     done = c.advance(f, work.len(), n).to_u32()
     n.to_u32()
 }
-@export("b_to_int")
-pub fn b_to_int(num: u32, den: u32, quality: u32, mut c: Channel, work: [f32], table: [f32], mut out: [i16], mut done: u32) -> u32 {
+@export("b_floats")
+pub fn b_floats(num: u32, den: u32, quality: u32, mut c: Channel, work: [f32], table: [f32], mut out: [f32], mut done: u32) -> u32 {
     let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
-    if table.len() != f.length() || work.len() < f.taps { return 0 }
-    let n = convert<i16>(f, c, work, table, mut out)
+    if table.len() != f.rows() * f.taps || work.len() < f.taps { return 0 }
+    let n = convert_floats<f32>(f, c, work, table, mut out)
+    done = c.advance(f, work.len(), n).to_u32()
+    n.to_u32()
+}
+@export("b_floats_to_integers")
+pub fn b_floats_to_integers(num: u32, den: u32, quality: u32, mut c: Channel, work: [f32], table: [f32], mut out: [i16], mut done: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    if table.len() != f.rows() * f.taps || work.len() < f.taps { return 0 }
+    let n = convert_floats<i16>(f, c, work, table, mut out)
     done = c.advance(f, work.len(), n).to_u32()
     n.to_u32()
 }

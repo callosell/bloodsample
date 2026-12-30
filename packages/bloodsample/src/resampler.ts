@@ -11,10 +11,13 @@ interface Filter {
   den: number
   quality: number
   taps: number
-  table: Float32Array
+  /** Unless the filter is too long for sums of 32 bits, or has too many phases. */
+  integers: Int16Array | undefined
+  /** Made when it is needed. */
+  floats: Float32Array | undefined
 }
 
-/** The filters in use. Streams that share one share its table. */
+/** The filters in use. Streams that share one share its tables, which can have 500 KB. */
 const filters = new WeakMap<Wasm, Filter[]>()
 const KEPT_FILTERS = 16
 
@@ -22,7 +25,8 @@ interface Voice {
   start: number
   frac: number
   magic: number
-  history: Float32Array
+  /** Integers as long as only integers went in and the filter has a table for them. */
+  history: Int16Array | Float32Array
 }
 
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
@@ -50,14 +54,29 @@ function choose(wasm: Wasm, num: number, den: number, quality: number): Filter {
   const { call } = wasm
   const taps = call.b_taps(num, den, quality) >>> 0
   if (taps === 0) throw new RangeError('bloodsample: the filter for this ratio is too long')
-  const length = call.b_length(num, den, quality) >>> 0
-  wasm.reserve(length * 4, 0)
-  wasm.unload()
-  call.b_design(num, den, quality, wasm.table, length)
-  const filter = { num, den, quality, taps, table: wasm.f32.slice(wasm.table >>> 2, (wasm.table >>> 2) + length) }
+  const filter: Filter = { num, den, quality, taps, integers: undefined, floats: undefined }
+  const length = call.b_integers_length(num, den, quality) >>> 0
+  const table = design(wasm, filter, length * 2)
+  const work = wasm.work(table.length * 4)
+  if (length > 0 && call.b_quantize(num, den, quality, wasm.table, table.length, work, length) !== 0) {
+    filter.integers = wasm.i16.slice(work >>> 1, (work >>> 1) + length)
+  } else {
+    filter.floats = table.slice()
+  }
   known.push(filter)
   if (known.length > KEPT_FILTERS) known.shift()
   return filter
+}
+
+/** Makes the float table of a filter in WASM memory, with room for so many bytes after it. */
+function design(wasm: Wasm, { num, den, quality }: Filter, after: number): Float32Array {
+  const { call } = wasm
+  const length = call.b_floats_length(num, den, quality) >>> 0
+  const spare = call.b_spare_length(num, den, quality) >>> 0
+  wasm.reserve(length * 4, Math.max(after, spare * 4))
+  wasm.unload()
+  call.b_design(num, den, quality, wasm.table, length, wasm.work(length * 4), spare)
+  return wasm.f32.subarray(wasm.table >>> 2, (wasm.table >>> 2) + length)
 }
 
 /**
@@ -85,7 +104,7 @@ export class SpeexResampler {
   }
 
   #silence(): Voice {
-    return { start: 0, frac: 0, magic: 0, history: new Float32Array(this.#filter.taps - 1) }
+    return { start: 0, frac: 0, magic: 0, history: new Int16Array(this.#filter.taps - 1) }
   }
 
   /** Resamples one channel into `output`. Stops when `input` is used up or `output` is full. */
@@ -165,17 +184,22 @@ export class SpeexResampler {
   ): void {
     const wasm = this.#wasm
     const { call } = wasm
-    const { num, den, quality, taps, table } = this.#filter
+    const filter = this.#filter
+    const { num, den, quality, taps } = filter
+    const integers = input instanceof Int16Array && filter.integers && toIntegers(voice) ? filter.integers : undefined
+    if (!integers) toFloats(voice)
+    const table = integers ?? (filter.floats ??= design(wasm, filter, 0).slice())
     const before = voice.history.length
     const length = before + size
 
     wasm.reserve(table.byteLength, length * 4 + CHUNK * 2)
     wasm.load(table)
     const work = wasm.work(table.byteLength)
-    const at = work >>> 2
-    wasm.f32.set(voice.history, at)
-    if (input instanceof Float32Array) {
-      copyIn(input, count.inLen, inStride, wasm.f32, at + before, size)
+    const heap = integers ? wasm.i16 : wasm.f32
+    const at = integers ? work >>> 1 : work >>> 2
+    heap.set(voice.history, at)
+    if (heap instanceof Int16Array === input instanceof Int16Array) {
+      copyIn(input, count.inLen, inStride, heap, at + before, size)
     } else {
       const aside = work + length * 4
       copyIn(input, count.inLen, inStride, wasm.i16, aside >>> 1, size)
@@ -187,7 +211,7 @@ export class SpeexResampler {
     wasm.u32[state] = voice.start
     wasm.u32[state + 1] = voice.frac
     wasm.u32[state + 2] = voice.magic
-    const convert = output instanceof Float32Array ? call.b_to_float : call.b_to_int
+    const convert = integers ? call.b_integers : output instanceof Float32Array ? call.b_floats : call.b_floats_to_integers
     const n = convert(num, den, quality, position, work, length, wasm.table, table.length, samples, room, position + 12)
     voice.start = wasm.u32[state]!
     voice.frac = wasm.u32[state + 1]!
@@ -196,8 +220,8 @@ export class SpeexResampler {
 
     // What the next call needs starts after what is done with.
     const after = taps - 1 + voice.magic
-    if (after !== before) voice.history = new Float32Array(after)
-    voice.history.set(wasm.f32.subarray(at + done, at + done + after))
+    if (after !== before) voice.history = integers ? new Int16Array(after) : new Float32Array(after)
+    voice.history.set(heap.subarray(at + done, at + done + after))
 
     if (encode) {
       encode(samples, n, wasm.codes, ROOM)
@@ -250,7 +274,8 @@ export class SpeexResampler {
       voice.frac = wasm.u32[state + 1]!
       voice.magic = wasm.u32[state + 2]!
       const { history } = voice
-      voice.history = new Float32Array(history.length + by)
+      const Samples = history.constructor as Int16ArrayConstructor
+      voice.history = new Samples(history.length + by)
       voice.history.set(history.subarray(Math.max(-by, 0)), Math.max(by, 0))
     }
     this.#filter = filter
@@ -295,6 +320,19 @@ export class SpeexResampler {
   resetMem(): void {
     this.#voices.forEach((_, i) => { this.#voices[i] = this.#silence() })
   }
+}
+
+/** `false`, and no change, when the history holds something that is no 16-bit sample. */
+function toIntegers(voice: Voice): boolean {
+  if (voice.history instanceof Int16Array) return true
+  const integers = Int16Array.from(voice.history)
+  if (!voice.history.every((x, i) => x === integers[i])) return false
+  voice.history = integers
+  return true
+}
+
+function toFloats(voice: Voice): void {
+  if (voice.history instanceof Int16Array) voice.history = Float32Array.from(voice.history)
 }
 
 type Samples = Int16Array | Float32Array | Uint8Array

@@ -5,10 +5,20 @@ interface Exports {
   blood_alloc(bytes: number, align: number): number
   blood_free(pointer: number, bytes: number): void
   b_taps(num: number, den: number, quality: number): number
-  b_length(num: number, den: number, quality: number): number
-  b_design(num: number, den: number, quality: number, table: number, length: number): number
-  b_to_int: Convert
-  b_to_float: Convert
+  b_floats_length(num: number, den: number, quality: number): number
+  b_integers_length(num: number, den: number, quality: number): number
+  b_spare_length(num: number, den: number, quality: number): number
+  b_design(
+    num: number, den: number, quality: number,
+    floats: number, floatsLength: number, spare: number, spareLength: number,
+  ): number
+  b_quantize(
+    num: number, den: number, quality: number,
+    floats: number, floatsLength: number, integers: number, integersLength: number,
+  ): number
+  b_integers: Convert
+  b_floats: Convert
+  b_floats_to_integers: Convert
   b_to_floats(integers: number, length: number, floats: number, room: number): void
   b_retune(
     num: number, den: number, quality: number, newNum: number, newDen: number, newQuality: number,
@@ -73,7 +83,7 @@ export class Wasm {
   coded!: Region<Uint8Array>
   #block = 0
   #size = 0
-  #loaded: Float32Array | undefined
+  #loaded: Int16Array | Float32Array | undefined
 
   constructor(module: WebAssembly.Module) {
     this.call = new WebAssembly.Instance(module).exports as unknown as Exports
@@ -112,9 +122,10 @@ export class Wasm {
   work(table: number): number { return this.#block + TABLE + ((table + 15) & ~15) }
 
   /** Puts a table in place, unless it is there already. */
-  load(table: Float32Array): void {
+  load(table: Int16Array | Float32Array): void {
     if (this.#loaded === table) return
-    this.f32.set(table, this.table >>> 2)
+    if (table instanceof Int16Array) this.i16.set(table, this.table >>> 1)
+    else this.f32.set(table, this.table >>> 2)
     this.#loaded = table
   }
 

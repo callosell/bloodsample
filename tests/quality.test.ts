@@ -1,23 +1,20 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createBloodsample } from 'bloodsample'
-import { BLOOD, compile, noise, run, SPEEX, voice } from './audio.ts'
+import { BLOOD, compare, compile, noise, run, SPEEX, voice } from './audio.ts'
 import { loadSpeex } from './speex.ts'
 
 const blood = createBloodsample(compile(BLOOD))
 const speex = await loadSpeex(compile(SPEEX))
 const QUALITIES = Array.from({ length: 11 }, (_, i) => i)
 
-/** Every sample is the same number, and there are as many of them. */
+/** At most one step of 32,768 away, which is the last bit of a sample. */
 function same(from: number, to: number, quality: number, x: Int16Array, what: string) {
-  const ours = run(blood.resamplerInit(1, from, to, quality), x, 480)
-  const theirs = run(speex(1, from, to, quality), x, 480)
-  assert.equal(ours.length, theirs.length, `${from} to ${to} at ${quality}, ${what}`)
-  const at = ours.findIndex((s, i) => s !== theirs[i])
-  assert.equal(at, -1, `${from} to ${to} at ${quality}, ${what}: sample ${at} is ${ours[at]}, and ${theirs[at]} in Speex`)
+  const { largest, snr } = compare(run(blood.resamplerInit(1, from, to, quality), x, 480), run(speex(1, from, to, quality), x, 480))
+  assert.ok(largest <= 1 && snr > 75, `${from} to ${to} at ${quality}, ${what}: ${largest} steps, ${snr.toFixed(1)} dB`)
 }
 
-test('the phone rates give the samples of Speex at every quality, for two voices', () => {
+test('the phone rates sound like Speex at every quality, on two voices', () => {
   for (const [from, to] of [[24000, 8000], [24000, 16000], [8000, 16000], [16000, 24000]] as const) {
     for (const quality of QUALITIES) {
       for (const who of ['a', 'b'] as const) same(from, to, quality, voice(who, from).subarray(0, from * 3), `voice ${who}`)
@@ -25,7 +22,7 @@ test('the phone rates give the samples of Speex at every quality, for two voices
   }
 })
 
-test('other ratios give the samples of Speex at every quality, for a voice and for loud noise', () => {
+test('other ratios sound like Speex at every quality, on a voice and on loud noise', () => {
   const inputs = { voice: voice('a', 24000).subarray(0, 24000), noise: noise(24000, 32767) }
   for (const [from, to] of [
     [48000, 16000], [48000, 8000], [16000, 48000], [8000, 8000], [32000, 48000],

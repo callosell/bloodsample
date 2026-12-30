@@ -16,7 +16,7 @@ OUT=packages/bloodsample/bloodsample.wasm
 mkdir -p .build
 BLOOD_CC="$PWD/tools/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" BLOOD_OBJ_CACHE=0 \
   blood build bloodsample --emit cdylib --emit-header .build/bloodsample.h --target wasm32-unknown-unknown -o "$OUT"
-# Bun 1.5 can get these wrong on x86. See `Sample` in src/sums.blood.
+# Bun 1.5 can get these wrong on x86. See `Sample` in src/floats.blood.
 if "$WASI_SDK/bin/llvm-objdump" -d "$OUT" | grep -qE 'f(32|64)(x[24])?\.p?(min|max)'; then
   echo "The module has a min or max of floats. Clip in integers instead." >&2
   exit 1
