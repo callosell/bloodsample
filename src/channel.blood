@@ -1,0 +1,53 @@
+/// Where a channel stands between two calls. It works on `work`, which is the `history` of the
+/// channel and then the new samples. What a channel keeps is the end of `work`.
+namespace bloodsample;
+
+/// Speex's `last_sample`, `samp_frac_num` and `magic_samples`. The next output starts at sample
+/// `start` of `work`, and `frac / den` further. `magic` counts the samples that a longer filter
+/// left behind, which go in again before the new ones.
+@repr(C) @derive(Copy, Eq)
+pub struct Channel { start: u32, frac: u32, magic: u32 }
+
+pub const Channel.NEW: Channel = Channel { start: 0, frac: 0, magic: 0 }
+
+/// How many samples a channel keeps between two calls.
+pub fn Channel.history(c: Channel, f: Filter) -> u64 { f.taps - 1 + c.magic.to_u64() }
+
+/// How many outputs `len` samples of `work` allow, at most `room`.
+@inline
+pub fn Channel.ready(c: Channel, f: Filter, len: u64, room: u64) -> u64 {
+    if len < f.taps + c.start.to_u64() { return 0 }
+    let end = (len - f.taps + 1 - c.start.to_u64()) * f.den.to_u64()
+    let m = f.num.to_u64()
+    std.num.min((end - c.frac.to_u64() + m - 1) / m, room)
+}
+
+/// Moves past `n` outputs. Returns how many samples at the front of `work` are done with: the next
+/// history starts there.
+@inline
+pub fn Channel.advance(mut c: Channel, f: Filter, len: u64, n: u64) -> u64 {
+    let position = c.frac.to_u64() + n * f.num.to_u64()
+    let next = c.start.to_u64() + position / f.den.to_u64()
+    let done = std.num.min(next, len - (f.taps - 1))
+    c.start = (next - done).to_u32()
+    c.frac = (position % f.den.to_u64()).to_u32()
+    c.magic -= std.num.min(done, c.magic.to_u64()).to_u32()
+    done
+}
+
+/// Takes a channel that has `started` from one filter to another, with the sound in place. The
+/// result says what to do with the front of its history: add so many zeros, or drop so many
+/// samples if it is negative.
+pub fn Channel.retune(mut c: Channel, old: Filter, new: Filter, started: bool) -> i64 {
+    c.frac = std.num.min(c.frac.to_u64() * new.den.to_u64() / old.den.to_u64(), new.den.to_u64() - 1).to_u32()
+    let longer = new.taps.to_i64() - old.taps.to_i64()
+    if !started { return longer }
+    let magic = c.magic.to_i64()
+    if longer <= 2 * magic {
+        c.magic = (magic - longer / 2).to_u32()
+        return longer / 2
+    }
+    c.start += (longer / 2 - magic).to_u32()
+    c.magic = 0
+    longer - magic
+}

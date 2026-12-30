@@ -1,0 +1,229 @@
+/// The resampler of SpeexDSP, with the functions of `speex_resampler.h`.
+namespace bloodsample;
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// A rate of zero, a quality over 10, or a channel that is not there.
+    InvalidArg
+    /// The filter for this ratio is too long.
+    AllocFailed
+}
+
+/// How many samples of one channel went in and came out.
+@derive(Copy, Eq, Show)
+pub struct Count { read: u64, written: u64 }
+
+/// One channel. Its history is in `integers` while it is `whole`, and else in `floats`.
+priv struct Voice { position: Channel, whole: bool, integers: Vec<i16>, floats: Vec<f32> }
+
+/// Nothing has to be destroyed: a resampler is freed like any other value.
+pub struct Resampler {
+    priv in_rate: u32
+    priv out_rate: u32
+    priv in_stride: u64
+    priv out_stride: u64
+    priv started: bool
+    priv filter: Filter
+    priv floats: Vec<f32>
+    /// Empty when the filter has no integer table.
+    priv integers: Vec<i16>
+    priv voices: Vec<Voice>
+}
+
+priv fn gcd(a: u32, b: u32) -> u32 { if b == 0 { a } else { gcd(b, a % b) } }
+
+priv fn choose(num: u32, den: u32, quality: u32) -> Filter fails { Error } {
+    if num == 0 || den == 0 || quality > 10 { fail .InvalidArg }
+    let factor = gcd(num, den)
+    let .Some(f) = Filter.choose(num / factor, den / factor, quality) else { fail .AllocFailed }
+    f
+}
+
+pub fn Resampler.init(channels: u64, in_rate: u32, out_rate: u32, quality: u32) -> Resampler fails { Error } {
+    Resampler.init_frac(channels, in_rate, out_rate, in_rate, out_rate, quality)?
+}
+
+/// For rates that are no whole numbers: the ratio is `num / den`, and the rates are rounded.
+pub fn Resampler.init_frac(channels: u64, num: u32, den: u32, in_rate: u32, out_rate: u32, quality: u32) -> Resampler fails { Error } {
+    if channels == 0 { fail .InvalidArg }
+    let filter = choose(num, den, quality)?
+    let voices: Vec<Voice> = []
+    for _ in 0..channels {
+        voices.push(Voice { position: Channel.NEW, whole: true, integers: Vec.filled(filter.taps - 1, 0), floats: [] })
+    }
+    let (floats, integers) = tables(filter)
+    Resampler { in_rate, out_rate, in_stride: 1, out_stride: 1, started: false, filter, floats, integers, voices }
+}
+
+priv fn tables(f: Filter) -> (Vec<f32>, Vec<i16>) {
+    let floats: Vec<f32> = Vec.filled(f.rows() * f.taps, 0.0)
+    f.design(mut floats)
+    let integers: Vec<i16> = Vec.filled(f.integers(), 0)
+    if !integers.is_empty() && !f.quantize(floats, mut integers) { integers.clear() }
+    (floats, integers)
+}
+
+/// Resamples one channel. Stops when `input` is used up or `out` is full.
+pub fn Resampler.process_int(mut r: Resampler, channel: u64, input: [i16], mut out: [i16]) -> Count fails { Error } {
+    r.run_int(channel, input, r.in_stride, mut out, r.out_stride)?
+}
+
+pub fn Resampler.process_float(mut r: Resampler, channel: u64, input: [f32], mut out: [f32]) -> Count fails { Error } {
+    r.run_float(channel, input, r.in_stride, mut out, r.out_stride)?
+}
+
+/// Resamples all channels, whose samples take turns. The count is for each channel.
+pub fn Resampler.process_interleaved_int(mut r: Resampler, input: [i16], mut out: [i16]) -> Count fails { Error } {
+    let n = r.voices.len()
+    let frames = input.len() / n * n
+    let room = out.len() / n * n
+    let count = Count { read: 0, written: 0 }
+    if frames == 0 || room == 0 { return count }
+    for i in 0..n { count = r.run_int(i, input[i..frames], n, mut out[i..room], n)? }
+    count
+}
+
+pub fn Resampler.process_interleaved_float(mut r: Resampler, input: [f32], mut out: [f32]) -> Count fails { Error } {
+    let n = r.voices.len()
+    let frames = input.len() / n * n
+    let room = out.len() / n * n
+    let count = Count { read: 0, written: 0 }
+    if frames == 0 || room == 0 { return count }
+    for i in 0..n { count = r.run_float(i, input[i..frames], n, mut out[i..room], n)? }
+    count
+}
+
+priv fn Resampler.run_int(mut r: Resampler, channel: u64, input: [i16], in_stride: u64, mut out: [i16], out_stride: u64) -> Count fails { Error } {
+    if channel >= r.voices.len() { fail .InvalidArg }
+    if input.is_empty() || out.is_empty() { return Count { read: 0, written: 0 } }
+    r.started = true
+    let result: Vec<i16> = Vec.filled((out.len() - 1) / out_stride + 1, 0)
+    let count = if !r.integers.is_empty() && r.voices[channel].to_integers() {
+        let before = r.voices[channel].integers.len()
+        append(mut r.voices[channel].integers, input, in_stride)
+        let n = convert_integers(r.filter, r.voices[channel].position, r.voices[channel].integers, r.integers, mut result)
+        finish(mut r.voices[channel].position, r.filter, mut r.voices[channel].integers, before, n)
+    } else {
+        r.voices[channel].to_floats()
+        let before = r.voices[channel].floats.len()
+        for i in 0..(input.len() - 1) / in_stride + 1 { r.voices[channel].floats.push(input[i * in_stride].to_f32()) }
+        let n = convert_floats<i16>(r.filter, r.voices[channel].position, r.voices[channel].floats, r.floats, mut result)
+        finish(mut r.voices[channel].position, r.filter, mut r.voices[channel].floats, before, n)
+    }
+    for i in 0..count.written { out[i * out_stride] = result[i] }
+    count
+}
+
+priv fn Resampler.run_float(mut r: Resampler, channel: u64, input: [f32], in_stride: u64, mut out: [f32], out_stride: u64) -> Count fails { Error } {
+    if channel >= r.voices.len() { fail .InvalidArg }
+    if input.is_empty() || out.is_empty() { return Count { read: 0, written: 0 } }
+    r.started = true
+    r.voices[channel].to_floats()
+    let before = r.voices[channel].floats.len()
+    append(mut r.voices[channel].floats, input, in_stride)
+    let result: Vec<f32> = Vec.filled((out.len() - 1) / out_stride + 1, 0.0)
+    let n = convert_floats<f32>(r.filter, r.voices[channel].position, r.voices[channel].floats, r.floats, mut result)
+    for i in 0..n { out[i * out_stride] = result[i] }
+    finish(mut r.voices[channel].position, r.filter, mut r.voices[channel].floats, before, n)
+}
+
+priv fn append<T: std.Copy>(mut work: Vec<T>, input: [T], stride: u64) {
+    for i in 0..(input.len() - 1) / stride + 1 { work.push(input[i * stride]) }
+}
+
+/// Leaves the next history in `work`, which had `before` samples when the new ones came.
+priv fn finish<T: std.Copy>(mut position: Channel, f: Filter, mut work: Vec<T>, before: u64, written: u64) -> Count {
+    let done = position.advance(f, work.len(), written)
+    let after = position.history(f)
+    work.copy_within(0, done, after)
+    work.truncate(after)
+    Count { read: std.num.max(done + after, before) - before, written }
+}
+
+priv fn Voice.to_floats(mut v: Voice) {
+    if !v.whole { return }
+    v.floats.clear()
+    for s in v.integers { v.floats.push(s.to_f32()) }
+    v.whole = false
+}
+
+/// `false`, and no change, when the history holds something that is no 16-bit sample.
+priv fn Voice.to_integers(mut v: Voice) -> bool {
+    if v.whole { return true }
+    for x in v.floats { if x.to_i16().to_f32() != x { return false } }
+    v.integers.clear()
+    for x in v.floats { v.integers.push(x.to_i16()) }
+    v.whole = true
+    true
+}
+
+pub fn Resampler.set_rate(mut r: Resampler, in_rate: u32, out_rate: u32) fails { Error } {
+    r.set_rate_frac(in_rate, out_rate, in_rate, out_rate)?
+}
+
+pub fn Resampler.get_rate(r: Resampler) -> (u32, u32) { (r.in_rate, r.out_rate) }
+
+pub fn Resampler.set_rate_frac(mut r: Resampler, num: u32, den: u32, in_rate: u32, out_rate: u32) fails { Error } {
+    r.retune(choose(num, den, r.filter.quality)?)
+    r.in_rate = in_rate
+    r.out_rate = out_rate
+}
+
+/// The ratio in its lowest terms.
+pub fn Resampler.get_ratio(r: Resampler) -> (u32, u32) { (r.filter.num, r.filter.den) }
+
+pub fn Resampler.set_quality(mut r: Resampler, quality: u32) fails { Error } {
+    r.retune(choose(r.filter.num, r.filter.den, quality)?)
+}
+
+pub fn Resampler.get_quality(r: Resampler) -> u32 { r.filter.quality }
+
+priv fn Resampler.retune(mut r: Resampler, f: Filter) {
+    let old = r.filter
+    if f.num == old.num && f.den == old.den && f.quality == old.quality { return }
+    for i in 0..r.voices.len() {
+        let by = r.voices[i].position.retune(old, f, r.started)
+        if r.voices[i].whole { shift(mut r.voices[i].integers, by, 0) } else { shift(mut r.voices[i].floats, by, 0.0) }
+    }
+    r.filter = f
+    let (floats, integers) = tables(f)
+    r.floats = floats
+    r.integers = integers
+}
+
+/// Adds zeros at the front, or drops samples there if `by` is negative.
+priv fn shift<T: std.Copy>(mut v: Vec<T>, by: i64, zero: T) {
+    let next: Vec<T> = Vec.filled(std.num.max(by, 0).to_u64(), zero)
+    for i in std.num.max(-by, 0).to_u64()..v.len() { next.push(v[i].clone()) }
+    v = next
+}
+
+/// The strides are for `process_int` and `process_float`: 2 takes or fills every other place.
+pub fn Resampler.set_input_stride(mut r: Resampler, stride: u64) fails { Error } {
+    if stride == 0 { fail .InvalidArg }
+    r.in_stride = stride
+}
+pub fn Resampler.get_input_stride(r: Resampler) -> u64 { r.in_stride }
+pub fn Resampler.set_output_stride(mut r: Resampler, stride: u64) fails { Error } {
+    if stride == 0 { fail .InvalidArg }
+    r.out_stride = stride
+}
+pub fn Resampler.get_output_stride(r: Resampler) -> u64 { r.out_stride }
+
+/// How far the output is behind the input, in input samples.
+pub fn Resampler.get_input_latency(r: Resampler) -> u64 { r.filter.input_latency() }
+/// The same in output samples.
+pub fn Resampler.get_output_latency(r: Resampler) -> u64 { r.filter.output_latency() }
+
+/// Leaves out the silence at the start that comes from the latency. Call it before the first
+/// samples.
+pub fn Resampler.skip_zeros(mut r: Resampler) {
+    for i in 0..r.voices.len() { r.voices[i].position.start = (r.filter.taps / 2).to_u32() }
+}
+
+/// Forgets the sound, to start another stream.
+pub fn Resampler.reset_mem(mut r: Resampler) {
+    for i in 0..r.voices.len() {
+        r.voices[i] = Voice { position: Channel.NEW, whole: true, integers: Vec.filled(r.filter.taps - 1, 0), floats: [] }
+    }
+}

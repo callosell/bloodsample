@@ -1,0 +1,133 @@
+/// Speex's direct filters in 16-bit integers, eight taps in one instruction.
+///
+/// A row holds each tap in 19 bits, which leaves an error far under one step of the output. The
+/// middle taps are too large for that: they keep the lower part there, and the upper part in 15
+/// bits after the row. Sixteen sums of 32 bits hold the lower parts, and whether they have room
+/// for any input is checked for each filter when its table is made.
+namespace bloodsample;
+
+/// How many taps have an upper part. Further from the middle a tap is at most `1 / (8 * PI)`.
+@inline(always)
+pub fn Filter.middle(f: Filter) -> u64 { std.num.min(f.taps, 16) }
+
+/// The length of the table, or 0 when the filter has none: it is not direct, or so long that the
+/// rounding of its taps would add up to more than the rounding of the output.
+pub fn Filter.integers(f: Filter) -> u64 {
+    if f.direct && f.taps <= 512 { f.rows() * (f.taps + f.middle()) } else { 0 }
+}
+
+/// Fills `out` from the float table. `false` when some input could overflow a sum. Then only the
+/// float method will do.
+pub fn Filter.quantize(f: Filter, table: [f32], mut out: [i16]) -> bool
+    requires f.integers() > 0 && table.len() == f.rows() * f.taps && out.len() == f.integers() {
+    let width = f.taps + f.middle()
+    let first = (f.taps - f.middle()) / 2
+    for row in 0..f.rows() {
+        for j in 0..f.taps {
+            let tap = std.f64.floor(table[row * f.taps + j].to_f64() * 524288.0 + 0.5).to_i32()
+            let upper = 0i32
+            if j >= first && j < first + f.middle() {
+                upper = (tap + 8) >> 4
+                out[row * width + f.taps + j - first] = upper.to_i16()
+            }
+            let lower = tap - upper * 16
+            if lower < -32767 || lower > 32767 { return false }
+            out[row * width + j] = lower.to_i16()
+        }
+        if !fits(out[row * width..row * width + f.taps]) { return false }
+    }
+    true
+}
+
+/// Whether full scale with the worst signs stays inside the sums that `lower` adds up. A sum of 32
+/// bits has room for 65,535 times full scale.
+priv fn fits(row: [i16]) -> bool {
+    let sums: [u32; 16] = [0u32; 16]
+    let whole = row.len() / 32 * 32
+    for j in 0..row.len() {
+        let lane = if j < whole { j % 32 / 2 } else { j % 8 / 2 }
+        sums[lane] += row[j].to_i32().abs().to_u32()
+        if sums[lane] > 65535 { return false }
+    }
+    true
+}
+
+@inline(always)
+priv fn eight(x: [i16], h: [i16], j: u64) -> simd<i32, 4> {
+    std.simd.i16x8.madd(std.simd.i16x8.load_slice(x, j), std.simd.i16x8.load_slice(h, j))
+}
+
+/// The lower parts, in 29 bits.
+@inline(always) @overflow(wrap)
+priv fn lower(x: [i16], h: [i16]) -> simd<i32, 4> requires x.len() == h.len() {
+    let zero = std.simd.i32x4.splat(0)
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let n = x.len()
+    let j: u64 = 0
+    while j + 32 <= n {
+        let u = x[j..j + 32]
+        let v = h[j..j + 32]
+        a = a + eight(u, v, 0)
+        b = b + eight(u, v, 8)
+        c = c + eight(u, v, 16)
+        d = d + eight(u, v, 24)
+        j += 32
+    }
+    while j + 8 <= n {
+        a = a + eight(x[j..j + 8], h[j..j + 8], 0)
+        j += 8
+    }
+    (a >> 5i32) + (b >> 5i32) + (c >> 5i32) + (d >> 5i32)
+}
+
+/// The upper parts, in 29 bits. Two taps are under 2, so each product has room.
+@inline(always) @overflow(wrap)
+priv fn upper(x: [i16], h: [i16]) -> simd<i32, 4> requires x.len() == h.len() && x.len() >= 8 {
+    let a = eight(x, h, 0) >> 1i32
+    if x.len() < 16 { a } else { a + (eight(x, h, 8) >> 1i32) }
+}
+
+/// Fills `out` with what `work` makes ready, and returns how many samples that is. The phone rates
+/// have loops of their own at quality 3 and 5, which Speex calls VoIP and desktop. The compiler
+/// unrolls those.
+pub fn convert_integers(f: Filter, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64
+    requires table.len() == f.integers() && !table.is_empty() {
+    match f.taps {
+        48 => run(f, 48, c, work, table, mut out)
+        72 => run(f, 72, c, work, table, mut out)
+        144 => run(f, 144, c, work, table, mut out)
+        80 => run(f, 80, c, work, table, mut out)
+        120 => run(f, 120, c, work, table, mut out)
+        240 => run(f, 240, c, work, table, mut out)
+        _ => run(f, f.taps, c, work, table, mut out)
+    }
+}
+
+/// The whole sum has room for a gain of 4, and no filter has more than 3.1.
+@inline(always) @overflow(wrap)
+priv fn run(f: Filter, taps: u64, c: Channel, work: [i16], table: [i16], mut out: [i16]) -> u64 {
+    let l = f.den.to_u64()
+    // Divided here, because the check for zero would keep it in the loop.
+    let whole = f.num.to_u64() / l
+    let rest = f.num.to_u64() % l
+    let middle = std.num.min(taps, 16)
+    let first = (taps - middle) / 2
+    let width = taps + middle
+    let at = c.start.to_u64()
+    let phase = c.frac.to_u64()
+    let n = c.ready(f, work.len(), out.len())
+    for k in 0..n {
+        let x = work[at..at + taps]
+        let h = table[phase * width..phase * width + width]
+        let sum = lower(x, h[0..taps]) + upper(x[first..first + middle], h[taps..width])
+        let y = (std.simd.i32x4.reduce_add(sum) + 8192) >> 14
+        out[k] = std.num.max(std.num.min(y, 32767), -32768).to_i16()
+        at += whole
+        phase += rest
+        if phase >= l {
+            phase -= l
+            at += 1
+        }
+    }
+    n
+}

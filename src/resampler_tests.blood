@@ -1,0 +1,97 @@
+namespace bloodsample;
+
+/// Something loud with sound at every frequency, the same each time.
+priv fn noise(n: u64) -> Vec<i16> {
+    let v: Vec<i16> = Vec.with_capacity<i16>(n)
+    let x: u32 = 0x2545_f491
+    for _ in 0..n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 17)
+        x = x ^ (x << 5)
+        v.push((x >> 16).to_i16())
+    }
+    v
+}
+
+/// All that a new stream of one channel gives, in frames of the given sizes, in turn.
+priv fn in_frames(from: u32, to: u32, input: [i16], sizes: [u64]) -> Vec<i16> fails { Error } {
+    let r = Resampler.init(1, from, to, 5)?
+    let out: Vec<i16> = Vec.filled(input.len() * 3 + 8, 0)
+    let length: u64 = 0
+    let at: u64 = 0
+    let i: u64 = 0
+    while at < input.len() {
+        let end = std.num.min(at + sizes[i % sizes.len()], input.len())
+        let count = r.process_int(0, input[at..end], mut out[length..])?
+        at += count.read
+        length += count.written
+        i += 1
+    }
+    out.truncate(length)
+    out
+}
+
+test "frames of any size give what one long frame gives" {
+    let x = noise(3000)
+    for (from, to) in [(24_000u32, 8000u32), (24_000, 16_000), (8000, 16_000), (44_100, 48_000)] {
+        let whole = in_frames(from, to, x, [3000])?
+        assert in_frames(from, to, x, [480, 1, 137, 2, 1, 333, 7])? == whole
+        assert in_frames(from, to, x, [1])? == whole
+    }
+}
+
+test "interleaved channels sound like channels of their own" {
+    let x = noise(1920)
+    let both: Vec<i16> = Vec.filled(640, 0)
+    let r = Resampler.init(2, 24_000, 8000, 5)?
+    let count = r.process_interleaved_int(x, mut both)?
+    assert count == Count { read: 960, written: 320 }
+    for channel in 0..2u64 {
+        let own: Vec<i16> = []
+        for i in 0..960u64 { own.push(x[2 * i + channel]) }
+        let alone = in_frames(24_000, 8000, own, [960])?
+        for i in 0..320u64 { assert both[2 * i + channel] == alone[i] }
+    }
+}
+
+/// Integers after floats go on in floats, until the history holds whole samples again.
+test "floats and integers can take turns in one stream" {
+    let x = noise(960)
+    let floats: Vec<f32> = []
+    for s in x { floats.push(s.to_f32() * 0.5) }
+    let r = Resampler.init(1, 24_000, 8000, 5)?
+    let some: Vec<f32> = Vec.filled(320, 0.0)
+    assert r.process_float(0, floats, mut some)? == Count { read: 960, written: 320 }
+    let quiet: Vec<i16> = Vec.filled(960, 0)
+    let out: Vec<i16> = Vec.filled(320, 0)
+    r.process_int(0, quiet, mut out)?
+    assert out[0] != 0
+    assert out[319] == 0
+    r.process_int(0, x, mut out)?
+    let fresh = in_frames(24_000, 8000, x, [960])?
+    assert out == fresh
+}
+
+test "a new rate and quality keep the sound in place" {
+    let r = Resampler.init(1, 24_000, 24_000, 3)?
+    let level: Vec<i16> = Vec.filled(4800, 10_000)
+    let out: Vec<i16> = Vec.filled(20_000, 0)
+    r.process_int(0, level, mut out)?
+    r.set_quality(10)?
+    r.set_rate(24_000, 48_000)?
+    r.process_int(0, level, mut out)?
+    // The longer filter needs older samples, which are gone. It has them again after its length.
+    let count = r.process_int(0, level, mut out)?
+    assert count == Count { read: 4800, written: 9600 }
+    for y in out[0..9600] { assert y > 9900 && y < 10_100 }
+}
+
+test "arguments that Speex refuses are refused" {
+    assert (try Resampler.init(0, 8000, 16_000, 5)) is .Err(.InvalidArg)
+    assert (try Resampler.init(1, 0, 16_000, 5)) is .Err(.InvalidArg)
+    assert (try Resampler.init(1, 8000, 16_000, 11)) is .Err(.InvalidArg)
+    assert (try Resampler.init(1, std.u32.MAX, 1, 10)) is .Err(.AllocFailed)
+    let r = Resampler.init(1, 8000, 16_000, 5)?
+    let out: [i16; 4] = [0i16; 4]
+    assert (try r.process_int(1, [1, 2], mut out)) is .Err(.InvalidArg)
+}

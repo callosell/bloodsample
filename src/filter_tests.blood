@@ -1,0 +1,27 @@
+namespace bloodsample;
+
+test "rates without a filter are refused, and the largest rates do not overflow" {
+    assert Filter.choose(0, 1, 5) is .None
+    assert Filter.choose(1, 0, 5) is .None
+    assert Filter.choose(1, 1, 11) is .None
+    assert Filter.choose(std.u32.MAX, 1, 10) is .None
+    assert Filter.choose(1, std.u32.MAX, 10) is .Some(_)
+    assert Filter.choose(std.u32.MAX, std.u32.MAX - 1, 10) is .Some(_)
+}
+
+/// A filter that lets a constant through as something else is wrong in a way that is easy to hear.
+/// Speex's own are within a part in a thousand, except at the lowest qualities.
+test "every filter passes a constant almost unchanged" {
+    for quality in 3..11u32 {
+        for (num, den) in [(3u32, 1u32), (3, 2), (1, 2), (2, 3), (441, 80), (147, 160)] {
+            let .Some(f) = Filter.choose(num, den, quality) else { assert false; return }
+            let table: Vec<f32> = Vec.filled(f.rows() * f.taps, 0.0)
+            f.design(mut table)
+            for row in 0..f.rows() {
+                let sum = 0.0f64
+                for j in 0..f.taps { sum += table[row * f.taps + j].to_f64() }
+                assert sum > 0.999 && sum < 1.001
+            }
+        }
+    }
+}

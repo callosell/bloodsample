@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds bloodsample.wasm. Needs Blood, and wasi-sdk 35 in WASI_SDK or in .toolchain/wasi-sdk.
+# Builds packages/bloodsample/bloodsample.wasm. Needs Blood, and wasi-sdk 35 in WASI_SDK or in .toolchain/wasi-sdk.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH"
@@ -11,6 +11,9 @@ if [ ! -x "$WASI_SDK/bin/clang" ]; then
 fi
 # BLOOD_CC is set only here: a wasm-only Clang makes `blood test` refuse every test. The object
 # cache does not know about the flag in tools/clang, so it stays off.
+# `--emit-header` also keeps every export in the module.
+OUT=packages/bloodsample/bloodsample.wasm
+mkdir -p .build
 BLOOD_CC="$PWD/tools/clang" BLOOD_WASM_LD="$WASI_SDK/bin/wasm-ld" BLOOD_OBJ_CACHE=0 \
-  blood build bloodsample.root --emit cdylib --target wasm32-unknown-unknown -o bloodsample.wasm
-ls -l bloodsample.wasm
+  blood build bloodsample --emit cdylib --emit-header .build/bloodsample.h --target wasm32-unknown-unknown -o "$OUT"
+ls -l "$OUT"

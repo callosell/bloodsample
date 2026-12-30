@@ -7,7 +7,7 @@ import { bench } from './bench.ts'
 
 const voices = { 8000: new Uint8Array(voice8), 16000: new Uint8Array(voice16), 24000: new Uint8Array(voice24) }
 export default {
-  async test() {
-    console.log(await bench('workerd', { blood, speex, voices }))
+  async test(_: unknown, env: { SET: string }) {
+    console.log(await bench('workerd', env.SET, { blood, speex, voices }))
   },
 }

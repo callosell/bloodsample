@@ -1,0 +1,121 @@
+/// Speex's float method, for any filter. Speex adds up fewer sums at once, so the last bits differ.
+namespace bloodsample;
+
+/// A sample that comes out of the float method.
+pub trait Sample { fn from_float(x: f32) -> Self }
+
+impl Sample for f32 { @inline(always) fn from_float(x: f32) -> f32 { x } }
+
+/// The cast clips: in Blood a float too large for an integer gives the largest integer.
+impl Sample for i16 { @inline(always) fn from_float(x: f32) -> i16 { std.f64.floor(x.to_f64() + 0.5).to_i16() } }
+
+@inline(always)
+priv fn four(x: [f32], h: [f32], j: u64) -> simd<f32, 4> {
+    std.simd.f32x4.load_slice(x, j) * std.simd.f32x4.load_slice(h, j)
+}
+
+/// The number of taps is a multiple of eight. The taps are taken in slices of a fixed length,
+/// because the compiler then checks the bounds of a slice once and not for each load.
+@inline(always) @overflow(wrap)
+priv fn dot(x: [f32], h: [f32]) -> f32 requires x.len() == h.len() {
+    let zero = std.simd.f32x4.splat(0.0)
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let n = x.len()
+    let j: u64 = 0
+    while j + 16 <= n {
+        let u = x[j..j + 16]
+        let v = h[j..j + 16]
+        a = a + four(u, v, 0)
+        b = b + four(u, v, 4)
+        c = c + four(u, v, 8)
+        d = d + four(u, v, 12)
+        j += 16
+    }
+    if j + 8 <= n {
+        a = a + four(x[j..j + 8], h[j..j + 8], 0)
+        b = b + four(x[j..j + 8], h[j..j + 8], 4)
+    }
+    std.simd.f32x4.reduce_add((a + b) + (c + d))
+}
+
+/// `w[3]` of the first row of `h`, `w[2]` of the second, and so on, in one pass over `x`.
+@inline(always) @overflow(wrap)
+priv fn blend(x: [f32], h: [f32], w: [f32; 4]) -> f32 requires h.len() == 4 * x.len() {
+    let zero = std.simd.f32x4.splat(0.0)
+    let (a, b, c, d) = (zero, zero, zero, zero)
+    let (e, f, g, i) = (zero, zero, zero, zero)
+    let n = x.len()
+    let first = h[0..n]
+    let second = h[n..2 * n]
+    let third = h[2 * n..3 * n]
+    let fourth = h[3 * n..4 * n]
+    let j: u64 = 0
+    while j + 8 <= n {
+        let u = x[j..j + 8]
+        a = a + four(u, first[j..j + 8], 0)
+        b = b + four(u, first[j..j + 8], 4)
+        c = c + four(u, second[j..j + 8], 0)
+        d = d + four(u, second[j..j + 8], 4)
+        e = e + four(u, third[j..j + 8], 0)
+        f = f + four(u, third[j..j + 8], 4)
+        g = g + four(u, fourth[j..j + 8], 0)
+        i = i + four(u, fourth[j..j + 8], 4)
+        j += 8
+    }
+    std.simd.f32x4.reduce_add((a + b) * std.simd.f32x4.splat(w[3]) + (c + d) * std.simd.f32x4.splat(w[2])
+        + (e + f) * std.simd.f32x4.splat(w[1]) + (g + i) * std.simd.f32x4.splat(w[0]))
+}
+
+/// The weights of four neighbouring rows at `t` between the middle two. Speex: "MMSE-optimal on a
+/// sinc".
+priv fn cubic(t: f32) -> [f32; 4] {
+    let a = -0.16667 * t + 0.16667 * t * t * t
+    let b = t + 0.5 * t * t - 0.5 * t * t * t
+    let d = -0.33333 * t + 0.5 * t * t - 0.16667 * t * t * t
+    let c = (1.0 - a.to_f64() - b.to_f64() - d.to_f64()).to_f32()
+    [a, b, c, d]
+}
+
+pub fn to_floats(x: [i16], mut out: [f32]) requires out.len() >= x.len() {
+    let i: u64 = 0
+    while i + 8 <= x.len() {
+        let wide = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(x, i))
+        std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(wide), mut out, i)
+        i += 8
+    }
+    while i < x.len() {
+        out[i] = x[i].to_f32()
+        i += 1
+    }
+}
+
+/// Fills `out` with what `work` makes ready, and returns how many samples that is.
+@overflow(wrap)
+pub fn convert_floats<S: Sample + std.Copy>(f: Filter, c: Channel, work: [f32], table: [f32], mut out: [S]) -> u64
+    requires table.len() == f.rows() * f.taps {
+    let l = f.den.to_u64()
+    // Divided here, because the check for zero would keep it in the loop.
+    let whole = f.num.to_u64() / l
+    let rest = f.num.to_u64() % l
+    let taps = f.taps
+    let at = c.start.to_u64()
+    let phase = c.frac.to_u64()
+    let n = c.ready(f, work.len(), out.len())
+    for k in 0..n {
+        let x = work[at..at + taps]
+        out[k] = Sample.from_float<S>(if f.direct {
+            dot(x, table[phase * taps..(phase + 1) * taps])
+        } else {
+            let row = phase * f.oversample / l
+            let w = cubic((phase * f.oversample - row * l).to_f32() / f.den.to_f32())
+            blend(x, table[row * taps..(row + 4) * taps], w)
+        })
+        at += whole
+        phase += rest
+        if phase >= l {
+            phase -= l
+            at += 1
+        }
+    }
+    n
+}

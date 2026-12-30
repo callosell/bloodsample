@@ -1,0 +1,84 @@
+/// What the WebAssembly package calls. A stream lives in JavaScript: its position, its history and
+/// its tables. They come in with each call, so nothing here has to be freed.
+namespace bloodsample;
+
+/// The number of taps of a filter, or 0 when these rates and quality have none.
+@export("b_taps")
+pub fn b_taps(num: u32, den: u32, quality: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    f.taps.to_u32()
+}
+
+/// The lengths of the two tables.
+@export("b_floats_length")
+pub fn b_floats_length(num: u32, den: u32, quality: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    (f.rows() * f.taps).to_u32()
+}
+@export("b_integers_length")
+pub fn b_integers_length(num: u32, den: u32, quality: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    f.integers().to_u32()
+}
+
+@export("b_design")
+pub fn b_design(num: u32, den: u32, quality: u32, mut floats: [f32]) -> bool {
+    let .Some(f) = Filter.choose(num, den, quality) else { return false }
+    if floats.len() != f.rows() * f.taps { return false }
+    f.design(mut floats)
+    true
+}
+
+/// `false` when the filter has no integer table.
+@export("b_quantize")
+pub fn b_quantize(num: u32, den: u32, quality: u32, floats: [f32], mut integers: [i16]) -> bool {
+    let .Some(f) = Filter.choose(num, den, quality) else { return false }
+    if integers.is_empty() || floats.len() != f.rows() * f.taps || integers.len() != f.integers() { return false }
+    f.quantize(floats, mut integers)
+}
+
+/// These three return how many samples came out. The front of `work` is done with up to `done`.
+@export("b_integers")
+pub fn b_integers(num: u32, den: u32, quality: u32, mut c: Channel, work: [i16], table: [i16], mut out: [i16], mut done: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    if table.is_empty() || table.len() != f.integers() || work.len() < f.taps { return 0 }
+    let n = convert_integers(f, c, work, table, mut out)
+    done = c.advance(f, work.len(), n).to_u32()
+    n.to_u32()
+}
+@export("b_floats")
+pub fn b_floats(num: u32, den: u32, quality: u32, mut c: Channel, work: [f32], table: [f32], mut out: [f32], mut done: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    if table.len() != f.rows() * f.taps || work.len() < f.taps { return 0 }
+    let n = convert_floats<f32>(f, c, work, table, mut out)
+    done = c.advance(f, work.len(), n).to_u32()
+    n.to_u32()
+}
+@export("b_floats_to_integers")
+pub fn b_floats_to_integers(num: u32, den: u32, quality: u32, mut c: Channel, work: [f32], table: [f32], mut out: [i16], mut done: u32) -> u32 {
+    let .Some(f) = Filter.choose(num, den, quality) else { return 0 }
+    if table.len() != f.rows() * f.taps || work.len() < f.taps { return 0 }
+    let n = convert_floats<i16>(f, c, work, table, mut out)
+    done = c.advance(f, work.len(), n).to_u32()
+    n.to_u32()
+}
+
+@export("b_to_floats")
+pub fn b_to_floats(x: [i16], mut out: [f32]) { if out.len() >= x.len() { to_floats(x, mut out) } }
+
+/// How many zeros to add at the front of a history, or samples to drop if it is negative.
+@export("b_retune")
+pub fn b_retune(num: u32, den: u32, quality: u32, new_num: u32, new_den: u32, new_quality: u32, mut c: Channel, started: bool) -> i32 {
+    let .Some(old) = Filter.choose(num, den, quality) else { return 0 }
+    let .Some(new) = Filter.choose(new_num, new_den, new_quality) else { return 0 }
+    c.retune(old, new, started).to_i32()
+}
+
+@export("b_encode_mulaw")
+pub fn b_encode_mulaw(pcm: [i16], mut out: [u8]) { if out.len() >= pcm.len() { bloodsample.g711.encode_mulaw(pcm, mut out) } }
+@export("b_decode_mulaw")
+pub fn b_decode_mulaw(codes: [u8], mut out: [i16]) { if out.len() >= codes.len() { bloodsample.g711.decode_mulaw(codes, mut out) } }
+@export("b_encode_alaw")
+pub fn b_encode_alaw(pcm: [i16], mut out: [u8]) { if out.len() >= pcm.len() { bloodsample.g711.encode_alaw(pcm, mut out) } }
+@export("b_decode_alaw")
+pub fn b_decode_alaw(codes: [u8], mut out: [i16]) { if out.len() >= codes.len() { bloodsample.g711.decode_alaw(codes, mut out) } }

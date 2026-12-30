@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 
 const root = new URL('../', import.meta.url)
 export const compile = (path: string) => new WebAssembly.Module(readFileSync(new URL(path, root)))
+export const BLOOD = 'packages/bloodsample/bloodsample.wasm'
 export const SPEEX = 'node_modules/@echogarden/speex-resampler-wasm/wasm/speex-resampler-simd.wasm'
 
 export function samplesOfWav(file: Uint8Array): Int16Array {
@@ -9,7 +10,7 @@ export function samplesOfWav(file: Uint8Array): Int16Array {
   return new Int16Array(file.slice(data, file.length - ((file.length - data) % 2)).buffer)
 }
 export const voice = (name: 'a' | 'b', rate: number) =>
-  samplesOfWav(new Uint8Array(readFileSync(new URL(`audio/${name}-${rate}.wav`, root))))
+  samplesOfWav(new Uint8Array(readFileSync(new URL(`tests/audio/${name}-${rate}.wav`, root))))
 
 /** White noise, the same on every run. */
 export function noise(length: number, peak: number): Int16Array {
@@ -22,15 +23,24 @@ export function noise(length: number, peak: number): Int16Array {
   })
 }
 
-/** Runs a stream in frames of the given sizes, in turn, and joins what comes out. */
-export function run(stream: { resample(x: Int16Array): ArrayLike<number> }, input: Int16Array, ...sizes: number[]) {
-  const out: number[] = []
+interface Stream {
+  processInt(channel: number, input: Int16Array, output: Int16Array): { inLen: number; outLen: number }
+  getRatio(): { num: number; den: number }
+}
+
+/** Runs channel 0 of a stream in frames of the given sizes, in turn, and joins what comes out. */
+export function run(stream: Stream, input: Int16Array, ...sizes: number[]): Int16Array {
+  const { num, den } = stream.getRatio()
+  const out = new Int16Array(Math.ceil((input.length * den) / num) + 1)
+  let length = 0
   for (let at = 0, i = 0; at < input.length; i++) {
-    const size = sizes[i % sizes.length]!
-    for (const s of Array.from(stream.resample(input.subarray(at, at + size)))) out.push(s)
-    at += size
+    const frame = input.subarray(at, at + sizes[i % sizes.length]!)
+    const { inLen, outLen } = stream.processInt(0, frame, out.subarray(length))
+    if (inLen !== frame.length) throw new Error(`only ${inLen} of ${frame.length} samples went in`)
+    at += inLen
+    length += outLen
   }
-  return out
+  return out.slice(0, length)
 }
 
 /** The largest difference in steps of 32,768, and how far the difference is below the sound. */

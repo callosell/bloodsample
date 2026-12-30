@@ -1,0 +1,13 @@
+{
+  "name": "bloodsample",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The SpeexDSP resampler, and G.711 A-law and mu-law, in Blood, compiled to WebAssembly",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./bloodsample.wasm": "./bloodsample.wasm"
+  },
+  "files": ["dist", "bloodsample.wasm", "LICENSE"]
+}

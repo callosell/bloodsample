@@ -1,0 +1,57 @@
+namespace bloodsample.g711;
+
+/// G.711's own definition of mu-law, bit by bit, to check the fast version against.
+@overflow(wrap)
+priv fn mulaw_by_definition(s: i32) -> u8 {
+    let size = std.num.min(s.abs() + 132, 32767)
+    let segment: i32 = 7
+    while segment > 0 && size < (128 << segment) { segment -= 1 }
+    let code = (segment << 4) | ((size >> (segment + 3)) & 15)
+    (~(if s < 0 { code | 128 } else { code })).to_u8()
+}
+
+/// The same for A-law. The even bits are flipped, and the sign bit is set for a positive sample.
+@overflow(wrap)
+priv fn alaw_by_definition(s: i32) -> u8 {
+    let size = std.num.min(s.abs(), 32767)
+    let segment: i32 = 7
+    while segment > 0 && size < (128 << segment) { segment -= 1 }
+    let code = if segment == 0 { size >> 4 } else { (segment << 4) | ((size >> (segment + 3)) & 15) }
+    ((if s < 0 { code } else { code | 128 }) ^ 0x55).to_u8()
+}
+
+/// Every sample there is, and three more so that the end of a buffer is no whole block.
+priv fn every_sample() -> Vec<i16> {
+    let pcm: Vec<i16> = Vec.with_capacity<i16>(65539)
+    for i in 0..65539i64 { pcm.push((i - 32768).to_i16()) }
+    pcm
+}
+
+test "mu-law codes follow the definition for every sample" {
+    let pcm = every_sample()
+    let codes: Vec<u8> = Vec.filled(pcm.len(), 0)
+    encode_mulaw(pcm, mut codes)
+    for i in 0..pcm.len() { assert codes[i] == mulaw_by_definition(pcm[i].to_i32()) }
+}
+
+test "A-law codes follow the definition for every sample" {
+    let pcm = every_sample()
+    let codes: Vec<u8> = Vec.filled(pcm.len(), 0)
+    encode_alaw(pcm, mut codes)
+    for i in 0..pcm.len() { assert codes[i] == alaw_by_definition(pcm[i].to_i32()) }
+}
+
+/// A decoder is right when each code comes back from its own sample. Mu-law has two codes for
+/// zero, and only one of them can.
+test "every code comes back from the sample it stands for" {
+    let codes: [u8; 256] = [0u8; 256]
+    let pcm: [i16; 256] = [0i16; 256]
+    let back: [u8; 256] = [0u8; 256]
+    for i in 0..256u64 { codes[i] = i.to_u8() }
+    decode_mulaw(codes, mut pcm)
+    encode_mulaw(pcm, mut back)
+    for i in 0..256u64 { assert back[i] == codes[i] || (codes[i] == 127 && pcm[i] == 0) }
+    decode_alaw(codes, mut pcm)
+    encode_alaw(pcm, mut back)
+    for i in 0..256u64 { assert back[i] == codes[i] }
+}
