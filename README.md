@@ -20,8 +20,8 @@ turns the result into the A-law or mu-law codes that a phone line wants. A frame
 24 to 8 kHz takes about 2 microseconds in Cloudflare's `workerd`. Speex takes 7.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/speed-dark.svg">
-  <img alt="How many times faster than real time, in Node. 24 to 8 kHz: bloodsample 11,200, Speex 3,860, SoXR 3,830. 24 to 16: 10,800, 4,230, 2,460. 8 to 16: 14,400, 6,450, 6,010. 16 to 24: 10,200, 4,330, 2,570. 48 to 16: 5,880, 1,800, 1,990. 44.1 to 48: 3,340, 358, 1,150. Six more libraries are slower. For mu-law and A-law, bloodsample is 282,000 to 357,000 times faster than real time, and alawmulaw 49,500 to 81,600." src="docs/charts/speed-light.svg" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/charts/time-dark.svg">
+  <img alt="Microseconds for 20 ms of sound in Node, lower is better. 24 to 8 kHz: bloodsample 1.8, Speex 5.2, SoXR 5.2. 24 to 16: 1.9, 4.7, 8.1. 8 to 16: 1.4, 3.1, 3.3. 16 to 24: 2.0, 4.6, 7.8. 48 to 16: 3.4, 11, 10. 44.1 to 48: 6.0, 56, 17. Six more libraries take longer. A-law and mu-law: bloodsample 0.06 to 0.07, alawmulaw 0.24 to 0.40." src="docs/charts/time-light.svg" width="880">
 </picture>
 
 SoXR, libsamplerate and speex-resampler do not run in Workers as they come. [Every time is here](docs/benchmarks.md#other-resamplers),

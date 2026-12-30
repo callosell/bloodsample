@@ -57,8 +57,8 @@ The first number is Speex or `alawmulaw`, and the second is this package.
 ## Other resamplers
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="charts/speed-dark.svg">
-  <img alt="How many times faster than real time each resampler is, for six conversions and for A-law and mu-law. The tables below have the times." src="charts/speed-light.svg" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="charts/time-dark.svg">
+  <img alt="Microseconds that each resampler takes for 20 ms of sound, for six conversions and for A-law and mu-law. Lower is better. The tables below have the numbers." src="charts/time-light.svg" width="880">
 </picture>
 
 The same job for each: 16-bit samples in and out, in frames of 20 ms. The times are microseconds for a frame.
