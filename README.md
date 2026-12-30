@@ -1,179 +1,131 @@
 # bloodsample
 
-The SpeexDSP resampler and G.711 mu-law, written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly. It is made for phone audio in Cloudflare Workers. It also runs in Node and Bun.
+The resampler of [SpeexDSP](https://github.com/xiph/speexdsp), rewritten in [Blood](https://github.com/anomalyco/blood), and G.711 A-law and mu-law. It is a Blood package, and a WebAssembly package for Cloudflare Workers, Node and Bun.
 
-> **Not for production yet.** Blood is pre-alpha: the language and its compiler change every few days. No real call has used this package, and no person has listened to it.
+> **Not for production yet.** Blood is pre-alpha: the language and its compiler change every few days. No real call has used this, and no person has listened to it.
 
-- Any two whole sample rates, at Speex's qualities 0 to 10.
-- Fast paths for 24 to 8, 24 to 16, 8 to 16 and 16 to 24 kHz, with two sets of filters.
-- Mu-law encoding and decoding, and 24 kHz PCM to mu-law in one pass.
-- 16-bit mono in and out, in frames of any size.
-- One WASM module of 44 KB (16 KB with gzip). It has no imports.
+- Speex's whole resampler API: any rates, qualities 0 to 10, 16-bit and float samples, more than one channel, and new rates in the middle of a stream.
+- Speex's quality: at most 1 step of 32,768 away from Speex in every test.
+- Faster than Speex for phone rates, and for most others.
+- A-law and mu-law, sixteen samples at a time.
 
-It does not do A-law, stereo or float samples. You cannot change the rates or the quality in the middle of a stream.
-
-## Use
-
-The package is not on npm. Build it first (see [Work on it](#work-on-it)), then add it by its path.
-
-```ts
-import wasm from 'bloodsample/bloodsample.wasm'
-import { createBloodsample } from 'bloodsample'
-
-// Once for each Worker. All streams share it.
-const audio = createBloodsample(wasm)
-
-// One resampler for each stream.
-const up = audio.createResampler({ from: 8000, to: 16000 })
-const pcm16k = up.resample(audio.decodeMulaw(codes))
-
-// 24 kHz PCM to 8 kHz mu-law.
-const down = audio.createMulawDownsampler({ quality: 'speech' })
-const reply = down.resample(pcm24k)
-```
-
-`createBloodsample` takes a compiled `WebAssembly.Module`, because Workers cannot compile WASM from bytes. In Node and Bun, compile it yourself:
-
-```ts
-const file = new URL(import.meta.resolve('bloodsample/bloodsample.wasm'))
-const audio = createBloodsample(new WebAssembly.Module(readFileSync(file)))
-```
-
-| Call | What it does |
+| Folder | What is in it |
 | --- | --- |
-| `createResampler({ from, to, quality })` | Starts a stream. `quality` is 0 to 10 or `'speech'`. The default is 5. |
-| `createMulawDownsampler({ quality })` | Starts a stream from 24 kHz PCM to 8 kHz mu-law. `quality` is 5 or `'speech'`. |
-| `stream.resample(pcm)` | Takes the next samples and returns every sample that is ready, in a new array. |
-| `stream.reset()` | Forgets the stream, to start another one. |
-| `stream.inputDelay`, `stream.outputDelay` | How far the output is behind, in samples that go in and that come out. |
-| `encodeMulaw(pcm)`, `decodeMulaw(codes)` | Convert a whole buffer. |
+| `src/` | The Blood code. Each file has its tests beside it, in `*_tests.blood`. |
+| `packages/bloodsample/` | The WebAssembly package for JavaScript. [Its README](packages/bloodsample/README.md) says how to use it. |
+| `tests/` | The package against Speex and `alawmulaw`, in Node, Bun and `workerd`. |
+| `bench/` | The speed of both. |
 
-The end of a stream stays in the filter, as in Speex. To get it out, send `inputDelay` zeros.
+## Use it in Blood
 
-### Which filter
+The names are those of `speex_resampler.h`.
 
-| | When | What it is |
-| --- | --- | --- |
-| "same" | The four phone pairs at quality 5 | Speex's filter, in 16-bit integers |
-| "speech" | The four phone pairs, only if you ask for `'speech'` | A shorter filter, with less delay |
-| general | Everything else | Speex's filter, in 32-bit floats |
+```blood
+fn to_phone(pcm: [i16], mut codes: [u8]) -> u64 fails { bloodsample.Error } {
+    let r = bloodsample.Resampler.init(1, 24_000, 8000, 5)?
+    let out: Vec<i16> = Vec.filled(pcm.len() / 3 + 1, 0)
+    let count = r.process_int(0, pcm, mut out)?
+    bloodsample.g711.encode_mulaw(out[0..count.written], mut codes)
+    count.written
+}
+```
 
-The speech filters come from an earlier experiment, which measured them on two synthetic voices:
+## How it works
 
-| kHz | Taps | Speex | Delay | Loss in the band | Alias or image under the voice |
-| --- | ---: | ---: | ---: | --- | --- |
-| 24 to 8 | 128 | 240 | 2.67 ms | 0.09 dB at 3.4 kHz | 58 and 67 dB |
-| 24 to 16 | 80 | 120 | 1.67 ms | 0.05 dB at 7 kHz | 56 and 68 dB |
-| 8 to 16 | 48 | 80 | 3.00 ms | 0.03 dB at 3.4 kHz | 74 dB |
-| 16 to 24 | 40 | 80 | 1.25 ms | 0.32 dB at 7 kHz | 75 and 77 dB |
-
-### Memory
-
-There is nothing to free. A stream is a few samples and a position, kept in JavaScript. A general stream also keeps its filter table there, up to about 60 KB for usual rates. When a stream is no longer used, JavaScript's garbage collector takes all of it.
-
-WASM memory holds only working buffers, which all streams use in turn. One of them grows to the largest filter in use and does not shrink. The size of a filter grows with the ratio: 192 to 8 kHz at quality 10 needs about 90 KB. If a ratio needs more memory than there is, `createResampler` throws a `RangeError`.
+- **Simple ratios use integers.** One instruction multiplies eight samples, where floats do four. This covers 24 to 8, 8 to 16, 48 to 16 kHz and others, up to 512 taps. Each tap has 19 bits. The sixteen in the middle are too large for that, so their upper parts have a small table of their own.
+- **Overflow is checked for each filter.** A sum of 32 bits has room for some taps and not for others. When a filter is made, its taps are added up as the worst input would. If a sum could overflow, the filter uses floats. A test shows that the phone filters of quality 0 to 8 all fit.
+- **All other filters use floats**, as Speex does: long ones, and ratios such as 44.1 to 48 kHz, which need Speex's cubic between the rows of its table.
+- **A-law and mu-law are one kernel.** They differ in four tables of sixteen bytes. The highest bit of a sample comes from two lookups, and no code branches.
 
 ## Compared with Speex
 
-The reference is `@echogarden/speex-resampler-wasm` 0.3.0, the float SIMD build. A step is 1 of 32,768. Run `bun run compare` to get these numbers.
+The reference is `@echogarden/speex-resampler-wasm` 0.3.0, the float SIMD build. Each cell is the largest difference, in steps of 32,768, and how far the difference is below the sound. Run `bun run compare` to get them.
 
-Output length and delay are the same as Speex's, for each frame of each size that was tested.
-
-| "same" | Voice a: steps | dB | Voice b: steps | dB |
-| --- | ---: | ---: | ---: | ---: |
-| 24 to 8 | 8 | 69.8 | 8 | 69.2 |
-| 24 to 16 | 4 | 77.0 | 4 | 75.2 |
-| 8 to 16 | 4 | 77.5 | 3 | 75.9 |
-| 16 to 24 | 4 | 77.0 | 4 | 75.5 |
-
-The general path uses the 24 kHz voice as if it had the rate in the table, and white noise at full scale.
-
-| General | Quality | Voice: steps | dB | Noise: steps | dB |
+| kHz, voice | Quality 0 | Quality 3 | Quality 5 | Quality 8 | Quality 10 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 48 to 16 | 0 | 1 | 114.5 | 1 | 114.4 |
-| 48 to 16 | 3 | 1 | 111.2 | 1 | 110.5 |
-| 48 to 16 | 5 | 1 | 111.2 | 1 | 110.2 |
-| 48 to 16 | 8 | 1 | 109.3 | 1 | 109.2 |
-| 48 to 16 | 10 | 1 | 110.7 | 1 | 110.5 |
-| 48 to 8 | 0 | 1 | 113.8 | 1 | 108.4 |
-| 48 to 8 | 3 | 1 | 109.9 | 1 | 106.6 |
-| 48 to 8 | 5 | 1 | 109.1 | 1 | 106.3 |
-| 48 to 8 | 8 | 1 | 111.4 | 1 | 104.4 |
-| 48 to 8 | 10 | 1 | 110.3 | 1 | 106.0 |
-| 16 to 48 | 0 | 1 | 116.6 | 1 | 118.9 |
-| 16 to 48 | 3 | 1 | 112.5 | 1 | 114.8 |
-| 16 to 48 | 5 | 1 | 112.2 | 1 | 114.2 |
-| 16 to 48 | 8 | 1 | 111.0 | 1 | 113.5 |
-| 16 to 48 | 10 | 1 | 112.3 | 1 | 115.4 |
-| 44.1 to 8 | 0 | 1 | 110.2 | 1 | 107.7 |
-| 44.1 to 8 | 3 | 1 | 107.2 | 1 | 106.5 |
-| 44.1 to 8 | 5 | 1 | 104.6 | 1 | 104.5 |
-| 44.1 to 8 | 8 | 1 | 104.7 | 1 | 103.0 |
-| 44.1 to 8 | 10 | 1 | 108.5 | 1 | 106.0 |
-| 44.1 to 48 | 0 | 1 | 111.1 | 1 | 114.7 |
-| 44.1 to 48 | 3 | 1 | 109.0 | 1 | 112.7 |
-| 44.1 to 48 | 5 | 1 | 108.5 | 1 | 112.3 |
-| 44.1 to 48 | 8 | 1 | 107.0 | 1 | 111.2 |
-| 44.1 to 48 | 10 | 1 | 110.4 | 1 | 113.7 |
-| 48 to 44.1 | 0 | 1 | 111.8 | 1 | 114.3 |
-| 48 to 44.1 | 3 | 1 | 108.1 | 1 | 113.2 |
-| 48 to 44.1 | 5 | 1 | 107.6 | 1 | 112.1 |
-| 48 to 44.1 | 8 | 1 | 106.8 | 1 | 110.8 |
-| 48 to 44.1 | 10 | 1 | 110.2 | 1 | 113.0 |
+| 24 to 8, a | 1, 92 dB | 1, 90 dB | 1, 90 dB | 1, 88 dB | 1, 111 dB |
+| 24 to 8, b | 1, 91 dB | 1, 89 dB | 1, 88 dB | 1, 87 dB | 1, 112 dB |
+| 24 to 16, a | 1, 97 dB | 1, 93 dB | 1, 92 dB | 1, 88 dB | 1, 89 dB |
+| 24 to 16, b | 1, 96 dB | 1, 91 dB | 1, 90 dB | 1, 87 dB | 1, 87 dB |
+| 8 to 16, a | 1, 97 dB | 1, 94 dB | 1, 93 dB | 1, 93 dB | 1, 91 dB |
+| 8 to 16, b | 1, 97 dB | 1, 91 dB | 1, 92 dB | 1, 90 dB | 1, 88 dB |
+| 16 to 24, a | 1, 99 dB | 1, 95 dB | 1, 94 dB | 1, 92 dB | 1, 93 dB |
+| 16 to 24, b | 1, 98 dB | 1, 92 dB | 1, 92 dB | 1, 91 dB | 1, 91 dB |
 
-Mu-law is the same as `alawmulaw` for all 256 codes and all 65,536 samples.
+| kHz, sound | Quality 0 | Quality 3 | Quality 5 | Quality 8 | Quality 10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 48 to 16, voice | 1, 92 dB | 1, 90 dB | 1, 90 dB | 1, 88 dB | 1, 111 dB |
+| 48 to 16, noise | 1, 93 dB | 1, 90 dB | 1, 89 dB | 1, 88 dB | 1, 110 dB |
+| 48 to 8, voice | 1, 95 dB | 1, 87 dB | 1, 86 dB | 1, 111 dB | 1, 110 dB |
+| 48 to 8, noise | 1, 89 dB | 1, 86 dB | 1, 85 dB | 1, 104 dB | 1, 106 dB |
+| 16 to 48, voice | 1, 99 dB | 1, 97 dB | 1, 95 dB | 1, 93 dB | 1, 93 dB |
+| 16 to 48, noise | 1, 102 dB | 1, 97 dB | 1, 96 dB | 1, 95 dB | 1, 94 dB |
+| 44.1 to 8, voice | 1, 110 dB | 1, 107 dB | 1, 105 dB | 1, 105 dB | 1, 109 dB |
+| 44.1 to 8, noise | 1, 108 dB | 1, 106 dB | 1, 105 dB | 1, 103 dB | 1, 106 dB |
+| 44.1 to 48, voice | 1, 111 dB | 1, 109 dB | 1, 108 dB | 1, 107 dB | 1, 110 dB |
+| 44.1 to 48, noise | 1, 115 dB | 1, 113 dB | 1, 112 dB | 1, 111 dB | 1, 114 dB |
+| 48 to 44.1, voice | 1, 112 dB | 1, 108 dB | 1, 108 dB | 1, 107 dB | 1, 110 dB |
+| 48 to 44.1, noise | 1, 114 dB | 1, 113 dB | 1, 112 dB | 1, 111 dB | 1, 113 dB |
+
+- A difference of 1 step is the last bit of a sample, which rounded the other way.
+- 300 random sequences of calls do the same to both: samples and floats, one channel and three, strides, new rates, new qualities, resets. Counts, latencies and sound are the same.
+- A-law and mu-law are the same as `alawmulaw` for all 256 codes and all 65,536 samples.
 
 What differs from Speex, and why:
 
-- **"same" rounds its taps to 16 bits.** That is almost all of the difference. It is largest from 24 to 8 kHz, which has the most taps, and the smallest ones.
-- **The general path adds in another order.** It keeps sixteen or thirty-two running sums, and Speex keeps fewer. Float sums depend on the order, so about one sample in thousands rounds the other way.
-- **Quality 9 and 10 use 32-bit sums.** Speex uses 64-bit ones there. With this many running sums the result is still within 1 step.
-- **The interpolated table has another layout.** Speex keeps it in order of time. Here it has one row for each phase. The values are the same.
+- **The integer taps are rounded to 19 bits.** The error is smaller than that of the 16-bit output.
+- **Float sums are added in another order**, so their last bits differ. Quality 9 and 10 use 32-bit sums, where Speex uses 64-bit ones.
+- **A reset clears every channel.** Speex clears only the first part of its memory, so with two channels some old sound stays in the second one.
+- **When the output is full, `in_len` can be a few samples off.** Speex works in blocks of 160 samples. The sound is the same if you go on from where it stopped.
 - **Speex's fixed-point build is not a reference.** It can overflow.
 
-No input can overflow the integer filters: a test adds up the taps of all eight. The general path adds floats, which cannot wrap, and clips on the way back to 16 bits. Tests feed every filter its worst input.
+For a negative sample exactly between two codes, `alawmulaw` and this package take the larger one. The [ITU's own code](https://github.com/openitu/STL/blob/dev/src/g711/g711.c) takes the smaller one. Both are as close.
 
 ## Speed
 
-Microseconds for 20 ms of sound, on an Apple M1 with 8 GB. Each number is a median. Both sides copy samples in and out. Run `bun run bench` to get them.
+Microseconds for 20 ms of sound, on an Apple M1 with 8 GB. Each number is a median. Both sides copy samples in and out, into arrays that are used again. Run `bun run bench` to get them.
 
-| Phone paths | Filter | workerd | Node 26.0.0 | Bun 1.5.0 | Against Speex in workerd |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 24 to 8 | Speex | 7.28 | 5.16 | 5.16 | 1.0x |
-| 24 to 8 | same | 3.05 | 2.27 | 1.83 | 2.4x |
-| 24 to 8 | speech | 1.85 | 1.45 | 1.07 | 3.9x |
-| 24 to 16 | Speex | 6.37 | 4.71 | 4.68 | 1.0x |
-| 24 to 16 | same | 3.13 | 2.39 | 1.92 | 2.0x |
-| 24 to 16 | speech | 2.25 | 1.82 | 1.47 | 2.8x |
-| 8 to 16 | Speex | 4.33 | 3.10 | 3.31 | 1.0x |
-| 8 to 16 | same | 2.04 | 1.65 | 1.34 | 2.1x |
-| 8 to 16 | speech | 1.44 | 1.21 | 0.87 | 3.0x |
-| 16 to 24 | Speex | 6.50 | 4.63 | 4.59 | 1.0x |
-| 16 to 24 | same | 2.80 | 2.36 | 2.05 | 2.3x |
-| 16 to 24 | speech | 1.89 | 1.52 | 1.17 | 3.4x |
-| 24 to mu-law | Speex and alawmulaw | 8.33 | 6.37 | 6.36 | 1.0x |
-| 24 to mu-law | same | 2.87 | 2.40 | 1.80 | 2.9x |
-| 24 to mu-law | speech | 1.89 | 1.53 | 1.14 | 4.4x |
-| encode mu-law | alawmulaw | 0.33 | 0.32 | 0.33 | 1.0x |
-| encode mu-law | bloodsample | 0.38 | 0.34 | 0.17 | 0.9x |
-| decode mu-law | alawmulaw | 0.15 | 0.22 | 0.22 | 1.0x |
-| decode mu-law | bloodsample | 0.26 | 0.24 | 0.07 | 0.6x |
+The first number is Speex or `alawmulaw`, and the second is this package.
 
-The general path, in `workerd`. The first number is Speex and the second is this package.
-
-| kHz | Quality 0 | Quality 3 | Quality 5 | Quality 8 | Quality 10 |
+| Phone rates, kHz | Quality | workerd | Node 26 | Bun 1.5 | Gain in workerd |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 48 to 16 | 2.3, **3.1** | 8.3, **7.5** | 14.6, **11.3** | 29.4, **20.4** | 100.0, **31.7** |
-| 48 to 8 | 1.9, **2.2** | 8.9, **6.9** | 15.0, **10.5** | 35.3, **19.8** | 112.1, **31.2** |
-| 16 to 48 | 4.3, **5.9** | 9.0, **12.7** | 13.2, **14.3** | 25.5, **22.4** | 77.5, **34.7** |
-| 44.1 to 8 | 6.8, **4.9** | 39.5, **17.6** | 67.1, **27.4** | 140.5, **53.0** | 227.7, **80.0** |
-| 44.1 to 48 | 10.2, **11.5** | 36.7, **26.0** | 62.7, **36.0** | 127.9, **67.3** | 233.6, **97.9** |
-| 48 to 44.1 | 9.7, **10.9** | 40.8, **25.5** | 63.2, **41.6** | 131.9, **67.3** | 237.0, **95.9** |
+| 24 to 8 | 3 | 3.97, **1.82** | 2.93, **1.49** | 2.88, **1.33** | 2.2x |
+| 24 to 8 | 5 | 7.00, **2.62** | 5.14, **2.07** | 5.09, **1.92** | 2.7x |
+| 24 to 8 | 8 | 14.28, **6.37** | 12.15, **4.30** | 12.08, **4.27** | 2.2x |
+| 24 to 16 | 3 | 4.00, **2.42** | 2.89, **1.89** | 2.84, **1.76** | 1.7x |
+| 24 to 16 | 5 | 6.25, **3.13** | 4.68, **2.48** | 4.61, **2.29** | 2.0x |
+| 24 to 16 | 8 | 13.78, **5.00** | 10.00, **3.95** | 9.96, **3.69** | 2.8x |
+| 8 to 16 | 3 | 2.99, **1.87** | 2.23, **1.45** | 2.11, **1.44** | 1.6x |
+| 8 to 16 | 5 | 4.25, **2.42** | 3.07, **1.91** | 3.01, **1.84** | 1.8x |
+| 8 to 16 | 8 | 8.32, **5.20** | 6.48, **3.63** | 6.37, **3.71** | 1.6x |
+| 16 to 24 | 3 | 4.42, **2.73** | 3.32, **2.11** | 3.17, **2.10** | 1.6x |
+| 16 to 24 | 5 | 7.50, **3.57** | 6.20, **2.79** | 6.06, **2.69** | 2.1x |
+| 16 to 24 | 8 | 12.50, **7.65** | 9.71, **5.36** | 9.56, **5.51** | 1.6x |
+| 24 to 8, then mu-law | 5 | 7.35, **2.68** | 5.50, **2.10** | 5.42, **1.96** | 2.7x |
+
+| Codecs | workerd | Node 26 | Bun 1.5 | Gain in workerd |
+| --- | ---: | ---: | ---: | ---: |
+| mu-law encode, a frame of 160 | 0.33, **0.10** | 0.31, **0.09** | 0.29, **0.08** | 3.3x |
+| mu-law decode, a frame of 160 | 0.24, **0.08** | 0.24, **0.08** | 0.27, **0.06** | 3.0x |
+| A-law encode, a frame of 160 | 0.35, **0.10** | 0.37, **0.09** | 0.31, **0.07** | 3.5x |
+| A-law decode, a frame of 160 | 0.34, **0.08** | 0.34, **0.07** | 0.33, **0.06** | 4.2x |
+| mu-law encode, 8,000 samples | 17.64, **2.29** | 17.38, **2.18** | 15.11, **1.82** | 7.7x |
+| mu-law decode, 8,000 samples | 12.75, **1.29** | 12.49, **1.41** | 15.20, **1.20** | 9.9x |
+| A-law encode, 8,000 samples | 19.60, **2.17** | 22.00, **2.06** | 17.53, **1.63** | 9.0x |
+| A-law decode, 8,000 samples | 19.38, **1.21** | 19.19, **1.25** | 18.52, **1.11** | 16.0x |
+
+| Other rates in `workerd`, kHz | Quality 0 | Quality 3 | Quality 5 | Quality 8 | Quality 10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 48 to 16 | 2.2, **2.1** | 9.0, **3.5** | 14.0, **5.1** | 28.6, **12.0** | 97.9, **33.3** |
+| 48 to 8 | 2.1, **1.1** | 8.8, **4.0** | 14.6, **6.1** | 33.3, **20.4** | 108.0, **32.0** |
+| 16 to 48 | 4.2, **4.2** | 8.7, **5.2** | 12.5, **7.0** | 24.5, **14.6** | 74.0, **21.0** |
+| 44.1 to 8 | 6.4, **4.5** | 38.0, **17.3** | 67.3, **27.0** | 136.4, **52.0** | 217.4, **80.0** |
+| 44.1 to 48 | 10.0, **10.7** | 36.0, **25.5** | 61.1, **40.0** | 126.2, **67.3** | 229.4, **97.8** |
+| 48 to 44.1 | 9.4, **10.0** | 38.8, **26.0** | 61.1, **40.0** | 127.9, **66.0** | 231.5, **97.9** |
 
 - **The gain comes from the design, not from Blood.** In the experiment, the same algorithm in C was as fast.
-- **The general path is slower than Speex** at quality 0 for most rates, and from 16 to 48 kHz up to quality 5. Short filters leave more overhead for each sample.
-- **Mu-law for a small frame is not faster than JavaScript in V8.** Most of its time goes to the new array for the result, about 0.2 us. `alawmulaw` writes into an old array in this test.
-- **Each result is a new array**, so you can keep it or queue it. This costs the phone paths about 0.2 us for each frame.
+- **The one case that is slower than Speex** is quality 0 between 44.1 and 48 kHz, by about 7%. So short a filter leaves the most overhead for each sample.
+- **Give the codecs an array to fill.** Without one they make a new array, which costs about 0.2 us in V8. That is more than the conversion.
 
 ## Not tested
 
@@ -189,18 +141,13 @@ You need [Blood](https://github.com/anomalyco/blood) and [Bun](https://bun.sh). 
 
 ```sh
 bun run test         # every test: Blood, Node, Bun and workerd
-bun run build:wasm   # bloodsample.wasm
-bun install && bun run build   # the TypeScript wrapper, in dist/
+bun run build:wasm   # packages/bloodsample/bloodsample.wasm
+bun install && bun run build   # the JavaScript of the package
 bun run compare      # the tables against Speex
-bun run bench        # the speed tables. Close other programs first
+bun run bench        # the phone rates and codecs. SET=other bun run bench for the rest
 ```
 
-- `blood/phone.blood` and `blood/filters.blood`: the phone paths and their filters.
-- `blood/speex.blood`: the general path, a port of `resample.c`.
-- `blood/mulaw.blood`: mu-law.
-- `src/index.ts`: the wrapper. All state of a stream is here.
-
-The experiment was written for Blood 0.0.25. Its code needed no change for 0.0.27. The build did: 0.0.27 warns that the Clang in wasi-sdk 35 can miscompile loops that it turns into SIMD by itself. `tools/clang` switches that off. The loops that matter are written as SIMD by hand. The warning still shows, because it looks only at the version.
+The first experiment was written for Blood 0.0.25. Its code needed no change for 0.0.27. The build did: 0.0.27 warns that the Clang in wasi-sdk 35 can miscompile loops that it turns into SIMD by itself. `tools/clang` switches that off, and the loops that matter are written as SIMD by hand. The warning still shows, because it looks only at the version.
 
 ## License
 
