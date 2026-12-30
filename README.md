@@ -125,7 +125,7 @@ Mu-law is the same as `alawmulaw` for all 256 codes and all 65,536 samples.
 
 What differs from Speex, and why:
 
-- **"same" rounds its taps to 16 bits.** That is the whole difference. It is largest from 24 to 8 kHz, which has the most taps, and the smallest ones.
+- **"same" rounds its taps to 16 bits.** That is almost all of the difference. It is largest from 24 to 8 kHz, which has the most taps, and the smallest ones.
 - **The general path adds in another order.** It keeps sixteen or thirty-two running sums, and Speex keeps fewer. Float sums depend on the order, so about one sample in thousands rounds the other way.
 - **Quality 9 and 10 use 32-bit sums.** Speex uses 64-bit ones there. With this many running sums the result is still within 1 step.
 - **The interpolated table has another layout.** Speex keeps it in order of time. Here it has one row for each phase. The values are the same.
@@ -139,24 +139,24 @@ Microseconds for 20 ms of sound, on an Apple M1 with 8 GB. Each number is a medi
 
 | Phone paths | Filter | workerd | Node 26.0.0 | Bun 1.5.0 | Against Speex in workerd |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 24 to 8 | Speex | 7.28 | 5.16 | 5.11 | 1.0x |
-| 24 to 8 | same | 3.05 | 2.27 | 1.77 | 2.4x |
-| 24 to 8 | speech | 1.85 | 1.43 | 1.07 | 3.9x |
-| 24 to 16 | Speex | 6.37 | 4.71 | 4.64 | 1.0x |
-| 24 to 16 | same | 3.13 | 2.41 | 1.90 | 2.0x |
-| 24 to 16 | speech | 2.25 | 1.78 | 1.44 | 2.8x |
-| 8 to 16 | Speex | 4.33 | 3.10 | 3.04 | 1.0x |
-| 8 to 16 | same | 2.04 | 1.64 | 1.29 | 2.1x |
+| 24 to 8 | Speex | 7.28 | 5.16 | 5.16 | 1.0x |
+| 24 to 8 | same | 3.05 | 2.27 | 1.83 | 2.4x |
+| 24 to 8 | speech | 1.85 | 1.45 | 1.07 | 3.9x |
+| 24 to 16 | Speex | 6.37 | 4.71 | 4.68 | 1.0x |
+| 24 to 16 | same | 3.13 | 2.39 | 1.92 | 2.0x |
+| 24 to 16 | speech | 2.25 | 1.82 | 1.47 | 2.8x |
+| 8 to 16 | Speex | 4.33 | 3.10 | 3.31 | 1.0x |
+| 8 to 16 | same | 2.04 | 1.65 | 1.34 | 2.1x |
 | 8 to 16 | speech | 1.44 | 1.21 | 0.87 | 3.0x |
-| 16 to 24 | Speex | 6.50 | 4.74 | 4.54 | 1.0x |
-| 16 to 24 | same | 2.80 | 2.39 | 2.03 | 2.3x |
-| 16 to 24 | speech | 1.89 | 1.51 | 1.20 | 3.4x |
-| 24 to mu-law | Speex and alawmulaw | 8.33 | 7.47 | 6.27 | 1.0x |
-| 24 to mu-law | same | 2.87 | 2.41 | 1.77 | 2.9x |
-| 24 to mu-law | speech | 1.89 | 1.55 | 1.11 | 4.4x |
-| encode mu-law | alawmulaw | 0.33 | 1.34 | 0.34 | 1.0x |
+| 16 to 24 | Speex | 6.50 | 4.63 | 4.59 | 1.0x |
+| 16 to 24 | same | 2.80 | 2.36 | 2.05 | 2.3x |
+| 16 to 24 | speech | 1.89 | 1.52 | 1.17 | 3.4x |
+| 24 to mu-law | Speex and alawmulaw | 8.33 | 6.37 | 6.36 | 1.0x |
+| 24 to mu-law | same | 2.87 | 2.40 | 1.80 | 2.9x |
+| 24 to mu-law | speech | 1.89 | 1.53 | 1.14 | 4.4x |
+| encode mu-law | alawmulaw | 0.33 | 0.32 | 0.33 | 1.0x |
 | encode mu-law | bloodsample | 0.38 | 0.34 | 0.17 | 0.9x |
-| decode mu-law | alawmulaw | 0.15 | 1.34 | 0.22 | 1.0x |
+| decode mu-law | alawmulaw | 0.15 | 0.22 | 0.22 | 1.0x |
 | decode mu-law | bloodsample | 0.26 | 0.24 | 0.07 | 0.6x |
 
 The general path, in `workerd`. The first number is Speex and the second is this package.

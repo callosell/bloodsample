@@ -9,7 +9,7 @@ for engine in ${@:-workerd node bun}; do
   case $engine in
     workerd) tools/bundle.sh bench/worker.ts .build/bench-worker.mjs
              node_modules/.bin/workerd test bench/config.capnp 2>&1 | grep -v -e '\[ TEST \]' -e '\[ PASS \]' ;;
-    node) node_modules/.bin/esbuild bench/local.ts --outfile=.build/bench-local.mjs --bundle --minify --format=esm --platform=node --conditions=workerd,production --log-level=warning
+    node) node_modules/.bin/esbuild bench/local.ts --outfile=.build/bench-local.mjs --bundle --minify --format=esm --platform=node --main-fields=module,main --conditions=production --log-level=warning
           node .build/bench-local.mjs ;;
     bun) bun .build/bench-local.mjs ;;
   esac
