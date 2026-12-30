@@ -85,6 +85,8 @@ pub fn convert_integers(f: Filter, c: Channel, work: [i16], table: [i16], mut ou
     let left = x[done / f.den.to_u64() * f.num.to_u64()..]
     if f.long() {
         long(f, c, left, table, mut out[done..n])
+    } else if f.taps == 48 {
+        voip(f, c, left, table, mut out[done..n])
     } else if f.taps == 80 {
         desktop(f, c, left, table, mut out[done..n])
     } else {
@@ -103,26 +105,29 @@ priv fn phone(m: u64, l: u64, taps: u64, work: [i16], table: [i16], mut out: [i1
     let span = 3 * m + (l - 1) * m / l + taps
     for b in 0..blocks {
         let x = work[b * 4 * m..b * 4 * m + span]
-        let i: u64 = 0
-        while i < l {
-            let (at, phase) = (i * m / l, i * m % l)
-            let row = table[phase * width..phase * width + width]
-            // Whether the next output needs the same samples.
-            let twins = i + 1 < l && (i + 1) * m / l == at
-            if twins {
-                outputs(4, true, taps, 16, 19, x[at..], m, row, table[(phase + m) * width..(phase + m) * width + width], mut out, b * 4 * l + i, l)
-                i += 2
-            } else {
-                outputs(4, false, taps, 16, 19, x[at..], m, row, row, mut out, b * 4 * l + i, l)
-                i += 1
-            }
+        let to = b * 4 * l
+        // When the rate goes up, the first two outputs need the same samples.
+        let twins = m < l
+        let row = table[0..width]
+        let next = if twins { table[m * width..m * width + width] } else { row }
+        outputs(4, twins, taps, 16, 19, x, m, row, next, mut out, to, l)
+        // After those, a phone rate has at most one more.
+        let i: u64 = if twins { 2 } else { 1 }
+        if i < l {
+            let phase = i * m % l
+            let last = table[phase * width..phase * width + width]
+            outputs(4, false, taps, 16, 19, x[i * m / l..], m, last, last, mut out, to + i, l)
         }
     }
     blocks * 4 * l
 }
 
 /// The compiler has to know the number of bits, because a shift by a variable costs more. It knows
-/// the length too for 80 taps, which quality 5 has whenever the rate goes up.
+/// the length too for 48 and 80 taps, which quality 3 and 5 have whenever the rate goes up.
+@inline(never)
+priv fn voip(f: Filter, c: Channel, work: [i16], table: [i16], mut out: [i16]) {
+    any(f, 48, 16, 19, c, work, table, mut out)
+}
 @inline(never)
 priv fn desktop(f: Filter, c: Channel, work: [i16], table: [i16], mut out: [i16]) {
     any(f, 80, 16, 19, c, work, table, mut out)
