@@ -11,8 +11,14 @@ pub trait Sample { fn from_float(x: f32) -> Self }
 
 impl Sample for f32 { @inline(always) fn from_float(x: f32) -> f32 { x } }
 
-/// The cast clips: in Blood a float too large for an integer gives the largest integer.
-impl Sample for i16 { @inline(always) fn from_float(x: f32) -> i16 { std.f64.floor(x.to_f64() + 0.5).to_i16() } }
+/// Speex's `WORD2INT`. It goes through 32 bits, because a cast to 16 becomes `f64.max` in wasm, and
+/// Bun 1.5 can get that wrong on x86: 26,900 came out as 8,192.
+impl Sample for i16 {
+    @inline(always)
+    fn from_float(x: f32) -> i16 {
+        std.num.max(std.num.min(std.f64.floor(x.to_f64() + 0.5).to_i32(), 32767), -32768).to_i16()
+    }
+}
 
 /// How many outputs go side by side.
 priv const SIDE: u64 = 8
